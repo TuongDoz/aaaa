@@ -73,7 +73,18 @@ class Jobs {
         if(changed==1 && !retry)batchError(c,reason,review);
     }
     private void batchError(Claim c,String reason,boolean review){
-        if(c.payload.has("batchId")) db.update("update import_batch set status=?,last_error=?,updated_at=now() where id=? and status in ('QUEUED','PROCESSING','CONFIRMING')",
-            review?"REVIEW":"FAILED",reason,UUID.fromString(c.payload.get("batchId").asText()));
+        if (!c.payload.has("batchId")) return;
+        UUID batch = UUID.fromString(c.payload.get("batchId").asText());
+        if ("COMMIT".equals(c.type)) {
+            db.update("""
+                update import_batch set status=?,last_error=?,revision=revision+?,updated_at=now()
+                where id=? and status='CONFIRMING' and revision=?
+                """,review ? "REVIEW" : "FAILED",reason,review ? 1 : 0,batch,c.payload.path("revision").asLong());
+        } else {
+            db.update("""
+                update import_batch set status='FAILED',last_error=?,updated_at=now()
+                where id=? and status in ('QUEUED','PROCESSING')
+                """,reason,batch);
+        }
     }
 }

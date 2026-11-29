@@ -61,7 +61,15 @@ export default function ScheduleQueue() {
   const detail = useDetail(selected && '/schedules/' + selected, revision);
   const names = useProjectNames();
   async function decide(action, body) {
-    await api('/schedules/' + selected + '/' + action, { method: 'POST', body: { version: detail.data.version, ...body } });
+    try {
+      await api('/schedules/' + selected + '/' + action, { method: 'POST', body: { version: detail.data.version, ...body } });
+    } catch (error) {
+      if (error.status !== 409) throw error;
+      setMessage('Lịch đã thay đổi. Danh sách chờ duyệt đã được cập nhật.');
+      setSelected(null);
+      reload();
+      return;
+    }
     setMessage(action === 'approve' ? 'Đã phê duyệt lịch.' : 'Đã từ chối lịch và lưu lý do.');
     setSelected(null);
     reload();
@@ -82,10 +90,10 @@ export default function ScheduleQueue() {
     {selected && <Dialog title="Chi tiết lịch chờ duyệt" onClose={() => setSelected(null)}>
       {detail.error ? <Feedback retry={reload}>{detail.error.message}</Feedback> : !detail.data ? <Loading /> : <>
         <ScheduleTable steps={detail.data.steps} />
-        <ActionForm label="Phê duyệt lịch" icon="check" run={() => decide('approve')} />
+        {detail.data.status === 'SUBMITTED' ? <><ActionForm label="Phê duyệt lịch" icon="check" run={() => decide('approve')} />
         <div className="form-divider"><ActionForm label="Từ chối lịch" variant="danger-button" run={body => decide('reject', body)}>
           <Field label="Lý do từ chối" name="reason" required />
-        </ActionForm></div>
+        </ActionForm></div></> : <Feedback>Lịch này đã được xử lý.</Feedback>}
       </>}
     </Dialog>}
   </>;

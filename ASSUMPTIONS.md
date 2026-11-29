@@ -18,3 +18,5 @@
 | D10 | JDK 21, Maven 3.9, Spring Boot 3.5.8, Spring Cloud 2025.0.0, PostgreSQL 18 local và React/Vite. Một instance, ba database và ba role riêng. Local chỉ bind loopback. Thông tin xác thực local phát sinh trong thư mục làm việc khi chuẩn bị môi trường. |
 
 Các khóa cấu hình chính gồm `PROJECT_PROGRESS_FORMULA`, `PROJECT_ALERT_TARGET`, `PROJECT_END_BOUNDARY`, `DRS_REPORT_CUTOFF`, `DRS_REPORT_ZONE`, `DRS_REPORT_PERIOD_DAYS`. Chu kỳ quét, giới hạn tệp và thông số phiên nằm trong cấu hình của service tương ứng. Chính sách lưu trữ sản xuất, RPO/RTO và mục tiêu tải cần chốt trong nghiệm thu vận hành.
+
+- 29/11/2026: Theo yêu cầu chủ dự án, thêm danh sách toàn bộ người dân ngay tại trang 12 bước. Nhân viên thêm/sửa/xóa khỏi danh sách các hồ sơ mình phụ trách. Họ tên bắt buộc, mã và địa chỉ tùy chọn. Thông tin sửa tay có phạm vi dự án. Xóa kết thúc phân công hiện hành, giữ lịch sử; tiến độ hiện tại tính lại theo tập đang theo dõi.

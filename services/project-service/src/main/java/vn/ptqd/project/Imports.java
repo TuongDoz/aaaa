@@ -31,42 +31,50 @@ class Imports {
     }
     private static boolean missing(String value) {return value==null || value.isBlank();}
     private String parcelKey(Row r) {
+        if(missing(field(r,"locality")) || missing(field(r,"mapSheet")) || missing(field(r,"parcelNo"))) return null;
         return s.encode(List.of(field(r,"locality"),field(r,"mapSheet"),field(r,"parcelNo")));
     }
+    private static boolean conflicts(String stored, String incoming) {
+        return !missing(stored) && !missing(incoming) && !stored.equals(incoming);
+    }
     private String issue(Row r,UUID p,UUID m,UUID batchId) {
-        for(String key:List.of("identityKey","fullName","locality","mapSheet","parcelNo"))
-            if(missing(field(r,key))) return "MISSING_"+key;
+        if(missing(field(r,"fullName"))) return "MISSING_fullName";
         if(r.sourceLocator.isNull() || r.sourceLocator.isEmpty()) return "MISSING_SOURCE";
         String area=field(r,"areaM2");
         if(!missing(area)) try {
             if(new BigDecimal(area).signum()<0) return "INVALID_AREA";
         } catch(NumberFormatException e) {return "INVALID_AREA";}
         if(s.db.queryForObject("SELECT exists(SELECT 1 FROM imported_source_row WHERE batch_id=? AND row_id=?)",Boolean.class,batchId,r.rowId)) return "ROW_ALREADY_CONFIRMED";
+        if(missing(field(r,"identityKey"))) return null;
         var citizens=s.db.queryForList("SELECT id,full_name,address FROM citizen WHERE identity_key=?",field(r,"identityKey"));
         if(citizens.isEmpty()) return null;
         var c=citizens.getFirst(); String address=field(r,"address");
-        if(!c.get("full_name").equals(field(r,"fullName")) || (!missing(address) && c.get("address")!=null && !address.equals(c.get("address")))) return "IDENTITY_CONFLICT";
+        if(!c.get("full_name").equals(field(r,"fullName")) || conflicts((String)c.get("address"),address)) return "IDENTITY_CONFLICT";
         var pcs=s.db.queryForList("SELECT id FROM project_citizen WHERE project_id=? AND citizen_id=?",p,c.get("id"));
         if(pcs.isEmpty()) return null;
         var pc=pcs.getFirst().get("id");
         if(s.db.queryForObject("SELECT exists(SELECT 1 FROM assignment WHERE project_citizen_id=? AND ended_at IS NULL AND membership_id<>?)",Boolean.class,pc,m)) return "ALREADY_ASSIGNED";
-        if(s.db.queryForObject("SELECT exists(SELECT 1 FROM parcel WHERE project_citizen_id=? AND parcel_key=?)",Boolean.class,pc,parcelKey(r))) return "DUPLICATE_PARCEL";
+        if(parcelKey(r)!=null && s.db.queryForObject("SELECT exists(SELECT 1 FROM parcel WHERE project_citizen_id=? AND parcel_key=?)",Boolean.class,pc,parcelKey(r))) return "DUPLICATE_PARCEL";
         return null;
     }
     @PostMapping("/imports/validate")
     Map<String,Object> validate(@PathVariable UUID p,@RequestBody @Valid Batch b,@RequestAttribute String requestId) {
         identity.employee(b.actorId,requestId);UUID m=s.member(p,b.actorId,false);
         var valid=new ArrayList<UUID>(); var issues=new ArrayList<Map<String,Object>>(); var seen=new HashSet<String>();
-        var names=new HashMap<String,String>(); var ids=new HashSet<UUID>();
+        var names=new HashMap<String,String>(); var addresses=new HashMap<String,String>(); var ids=new HashSet<UUID>();
         for(Row row:b.rows) {
             String reason=issue(row,p,m,b.batchId);
             if(reason==null) {
                 String key=field(row,"identityKey"), name=field(row,"fullName");
-                String old=names.putIfAbsent(key,name);
-                if(old!=null && !old.equals(name)) reason="IDENTITY_CONFLICT";
-                else if(!ids.add(row.rowId) || !seen.add(s.encode(List.of(key,parcelKey(row))))) reason="DUPLICATE_ROW";
+                String old=missing(key)?null:names.putIfAbsent(key,name);
+                String address=field(row,"address");
+                if(!missing(key) && (conflicts(old,name) || conflicts(addresses.get(key),address))) reason="IDENTITY_CONFLICT";
+                else if(!ids.add(row.rowId) || (parcelKey(row)!=null && !missing(key) && !seen.add(s.encode(List.of(key,parcelKey(row)))))) reason="DUPLICATE_ROW";
+                else if(!missing(key) && !missing(address)) addresses.put(key,address);
             }
-            if(reason==null) valid.add(row.rowId); else issues.add(Map.of("rowId",row.rowId,"code",reason));
+            if(reason==null) valid.add(row.rowId);
+            else issues.add(Map.of("rowId",row.rowId,"code",reason,
+                "name",Objects.toString(field(row,"fullName"),"Dòng chưa có họ tên")));
         }
         return Map.of("validRows",valid,"issues",issues);
     }
@@ -74,7 +82,6 @@ class Imports {
     JsonNode commit(@PathVariable UUID p,@Valid @RequestBody Batch b,@RequestHeader("Idempotency-Key") String key,@RequestAttribute String requestId) throws Exception {
         ApiFailure.require("CENTER_RECORD".equals(policy),422,"PENDING_Q05");
         ApiFailure.require(!key.isBlank() && key.length()<=200,400,"INVALID_KEY");
-        identity.employee(b.actorId,requestId);
         s.lockKey("commit:"+key);
         String hash=s.hash(List.of(p,b));
         var receipts=s.db.queryForList("SELECT payload_hash,response_data::text response FROM import_receipt WHERE idempotency_key=?",key);
@@ -82,18 +89,37 @@ class Imports {
             ApiFailure.require(hash.equals(receipts.getFirst().get("payload_hash")),409,"KEY_CONFLICT");
             return s.json.readTree((String)receipts.getFirst().get("response"));
         }
+        identity.employee(b.actorId,requestId);
         s.writable(b.actorId);
         s.one("SELECT id FROM project WHERE id=? FOR UPDATE",p);
         UUID m=s.member(p,b.actorId,true);
         int citizens=0,assignments=0;
-        for(Row row:b.rows) {
+        // Different projects can refer to the same citizens. Lock them in a common order.
+        var orderedRows = b.rows.stream().sorted(Comparator.comparing(
+            (Row row) -> field(row,"identityKey"), Comparator.nullsFirst(Comparator.naturalOrder())
+        ).thenComparing(Row::rowId)).toList();
+        for(Row row:orderedRows) {
             String err=issue(row,p,m,b.batchId);
             if(err!=null) throw new ApiFailure(err.startsWith("MISSING") || err.startsWith("INVALID")?422:409,err);
             String person=field(row,"identityKey");
-            citizens+=s.db.update("INSERT INTO citizen(identity_key,full_name,address) VALUES(?,?,?) ON CONFLICT(identity_key) DO NOTHING",person,field(row,"fullName"),field(row,"address"));
-            // Re-read after a competing insert from another project before linking the citizen.
-            var c=s.one("SELECT id,full_name,address FROM citizen WHERE identity_key=? FOR SHARE",person);
-            ApiFailure.require(c.get("full_name").equals(field(row,"fullName")) && (missing(field(row,"address")) || c.get("address")==null || c.get("address").equals(field(row,"address"))),409,"IDENTITY_CONFLICT");
+            String name = field(row,"fullName");
+            String address = field(row,"address");
+            Map<String,Object> c;
+            if(missing(person)) {
+                c = s.one("INSERT INTO citizen(identity_key,full_name,address) VALUES(NULL,?,nullif(?,'')) RETURNING id,full_name,address",name,address);
+                citizens++;
+            } else {
+                citizens += s.db.update("""
+                    INSERT INTO citizen(identity_key,full_name,address) VALUES(?,?,nullif(?,''))
+                    ON CONFLICT(identity_key) DO NOTHING
+                    """,person,name,address);
+                c = s.one("SELECT id,full_name,address FROM citizen WHERE identity_key=? FOR UPDATE",person);
+            }
+            String storedAddress = (String)c.get("address");
+            ApiFailure.require(name.equals(c.get("full_name")) && !conflicts(storedAddress,address),409,"IDENTITY_CONFLICT");
+            if (missing(storedAddress) && !missing(address)) {
+                s.db.update("UPDATE citizen SET address=?,version=version+1 WHERE id=?",address,c.get("id"));
+            }
             String ref=s.encode(Map.of("batchId",b.batchId,"rowId",row.rowId,"locator",row.sourceLocator));
             s.db.update("INSERT INTO project_citizen(project_id,citizen_id,source_ref) VALUES(?,?,?) ON CONFLICT DO NOTHING",p,c.get("id"),ref);
             UUID pc=(UUID)s.one("SELECT id FROM project_citizen WHERE project_id=? AND citizen_id=?",p,c.get("id")).get("id");

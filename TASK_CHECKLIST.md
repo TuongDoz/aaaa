@@ -97,3 +97,5 @@
 - [ ] Có tài liệu/hợp đồng, thay đổi hoặc bằng chứng phù hợp với đầu ra của task.
 - [ ] Có kết quả kiểm tra ca chính, ca âm và các biên áp dụng như đồng thời, retry, quyền hay thời gian.
 - [ ] Có người review và ghi kết quả. Cập nhật task phụ thuộc và rủi ro nếu có thay đổi được duyệt.
+
+- [x] Bổ sung theo yêu cầu 29/11/2026: danh sách tất cả người dân, thêm/sửa/xóa theo quyền nhân viên phụ trách. Backend Maven package và frontend Vite build thành công. API tại contracts/public/citizens.json. Chưa chạy kiểm thử hoặc UAT theo yêu cầu chỉ viết logic.

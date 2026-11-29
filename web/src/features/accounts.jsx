@@ -62,7 +62,8 @@ export default function Accounts({ user }) {
         <label className="field">Vai trò<select name="role" defaultValue="EMPLOYEE">
           <option value="EMPLOYEE">Nhân viên</option>{admin && <option value="DIRECTOR">Giám đốc</option>}
         </select></label>
-        <Field label="Mật khẩu ban đầu" name="initialPassword" type="password" autoComplete="new-password" required />
+        <Field label="Mật khẩu ban đầu" name="initialPassword" type="password" autoComplete="new-password" minLength={12} required
+          hint="Nhập ít nhất 12 ký tự." />
       </ActionForm>
     </Dialog>}
     {panel?.account && <AccountDialog account={panel.account} user={user} close={() => setPanel(null)} completed={completed} />}

@@ -5,6 +5,7 @@ import { ActionForm, Badge, Box, Dialog, Empty, Feedback, Field, List, Loading, 
 import { Icon } from '../components/icons.jsx';
 import { ScheduleEditor } from './schedules.jsx';
 import Imports from './imports.jsx';
+import ProjectCitizens from './citizens.jsx';
 
 const outcomes = { GRAY: 'Chưa xong', GREEN: 'Thành công', RED: 'Từ chối / vướng mắc' };
 const tones = { GREEN: 'success', RED: 'danger' };
@@ -181,7 +182,7 @@ function Progress({ projectId, employeeId, director }) {
   const citizenPanel = useRef(null);
   const [revision, reload] = useReducer(value => value + 1, 0);
   const { data, error } = useDetail('/projects/' + projectId + '/steps' + params({ employeeId }), revision);
-  if (error) return <Feedback retry={reload}>{error.message}</Feedback>;
+  if (error) return <><Feedback retry={reload}>{error.message}</Feedback><ProjectCitizens projectId={projectId} director={director} onChanged={reload} /></>;
   if (!data) return <Loading>Đang tải tiến độ…</Loading>;
   return <>
     <Box title="Quy trình 12 bước" icon="map" actions={<Meter value={data.projectProgress} label="Tiến độ phạm vi đang xem" />}>
@@ -198,8 +199,9 @@ function Progress({ projectId, employeeId, director }) {
         <small>{item.start || item.startsAt ? dateTime(item.start ?? item.startsAt) + ' → ' + dateTime(item.end ?? item.endsAt) : 'Chưa có thời gian hiệu lực'}</small>
       </button>)}</div>
     </Box>
+    <ProjectCitizens projectId={projectId} director={director} onChanged={reload} />
     {step && <div ref={citizenPanel}>
-      <Citizens key={step} projectId={projectId} employeeId={employeeId} step={step} director={director} onSaved={reload} />
+      <Citizens key={step + '-' + revision} projectId={projectId} employeeId={employeeId} step={step} director={director} onSaved={reload} />
     </div>}
   </>;
 }
@@ -208,6 +210,7 @@ function Citizens({ projectId, employeeId, step, director, onSaved }) {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
   const [entry, setEntry] = useState(null);
+  const [resultStatus, setResultStatus] = useState('GRAY');
   const [revision, reload] = useReducer(value => value + 1, 0);
   const term = useDebounced(search);
   const path = '/projects/' + projectId + '/steps/' + step + '/citizens';
@@ -223,7 +226,10 @@ function Citizens({ projectId, employeeId, step, director, onSaved }) {
         person.projectCitizenId, <div className="row-title"><strong>{person.fullName}</strong><small>{person.identityKey}</small></div>,
         person.parcelCount, person.totalAreaM2 == null ? 'Chưa xác định' : person.totalAreaM2 + (person.areaIncomplete ? ' (chưa đủ)' : ''),
         <Badge tone={tones[person.status]}>{outcomes[person.status]}</Badge>,
-        <button type="button" className="text-button" onClick={() => setEntry(person)}>Chi tiết</button>,
+        <button type="button" className="text-button" onClick={() => {
+          setResultStatus(person.status);
+          setEntry(person);
+        }}>Chi tiết</button>,
       ])} />}
     </List>
     {entry && <Dialog title={entry.fullName} onClose={() => setEntry(null)}>
@@ -233,13 +239,16 @@ function Citizens({ projectId, employeeId, step, director, onSaved }) {
           rows={items.map(parcel => [parcel.id, parcel.locality, parcel.mapSheet, parcel.parcelNo, parcel.areaM2, parcel.landUse, parcel.crops, parcel.characteristics])} />}
       </List>
       {!director && <ActionForm label="Lưu kết quả" icon="check" run={async body => {
-        await api(path + '/' + entry.projectCitizenId + '/result', { method: 'PUT', body: { ...body, version: entry.resultVersion } });
+        const note = body.note.trim();
+        if (body.status === 'RED' && !note) throw new Error('Vui lòng nhập lý do từ chối hoặc vướng mắc vào ô Ghi chú.');
+        await api(path + '/' + entry.projectCitizenId + '/result', { method: 'PUT', body: { ...body, note, version: entry.resultVersion } });
         setEntry(null); reload(); onSaved();
       }}>
-        <label className="field">Kết quả<select name="status" defaultValue={entry.status}>
+        <label className="field">Kết quả<select name="status" value={resultStatus} onChange={event => setResultStatus(event.target.value)}>
           {Object.entries(outcomes).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select></label>
-        <Field label="Ghi chú" name="note" defaultValue={entry.note ?? ''} hint="Bắt buộc khi chọn từ chối hoặc vướng mắc." />
+        <Field label="Ghi chú" name="note" defaultValue={entry.note ?? ''} required={resultStatus === 'RED'} maxLength={4000}
+          hint={resultStatus === 'RED' ? 'Nhập lý do từ chối hoặc nội dung vướng mắc để lưu kết quả.' : 'Có thể ghi thêm nội dung làm việc.'} />
       </ActionForm>}
     </Dialog>}
   </Box>;

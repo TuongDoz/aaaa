@@ -12,19 +12,23 @@ import java.util.zip.*;
 import java.text.Normalizer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.regex.Pattern;
 import static vn.ptqd.drs.Remote.error;
 
 @Component
 class OfficeReader implements DocumentExtractor {
     private static final int MAX_ROWS=5000, MAX_COLUMNS=64;
+    private static final String HYPERLINK_RELATIONSHIP = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
+    private static final Pattern PARCEL_AND_SHEET = Pattern.compile("(?iu)^\\s*thửa\\s+(\\d+)\\s*,?\\s*tờ\\s+bản\\s+đồ\\s+(\\d+)\\s*$");
+    private static final Pattern AREA = Pattern.compile("(?iu)^\\s*(\\d+(?:[,.]\\d+)?)\\s*m[²2]\\s*$");
     private static final Map<String,String> HEADERS=Map.ofEntries(
         Map.entry("identitykey","identityKey"),Map.entry("mã định danh nội bộ","identityKey"),
         Map.entry("mã người dân","identityKey"),Map.entry("fullname","fullName"),Map.entry("họ tên","fullName"),
-        Map.entry("họ và tên","fullName"),Map.entry("address","address"),Map.entry("địa chỉ","address"),
+        Map.entry("họ và tên","fullName"),Map.entry("họ tên chủ sử dụng đất","fullName"),Map.entry("address","address"),Map.entry("địa chỉ","address"),
         Map.entry("parcelno","parcelNo"),Map.entry("số thửa","parcelNo"),Map.entry("số thửa đất","parcelNo"),
         Map.entry("mapsheet","mapSheet"),Map.entry("số tờ bản đồ","mapSheet"),Map.entry("số tờ","mapSheet"),
         Map.entry("locality","locality"),Map.entry("địa bàn","locality"),Map.entry("aream2","areaM2"),
-        Map.entry("diện tích (m²)","areaM2"),Map.entry("diện tích (m2)","areaM2"),Map.entry("landuse","landUse"),
+        Map.entry("diện tích (m²)","areaM2"),Map.entry("diện tích (m2)","areaM2"),Map.entry("diện tích dự kiến thu hồi","areaM2"),Map.entry("landuse","landUse"),
         Map.entry("mục đích sử dụng","landUse"),Map.entry("crops","crops"),Map.entry("hoa màu","crops"),
         Map.entry("characteristics","characteristics"),Map.entry("đặc điểm","characteristics"));
 
@@ -52,7 +56,11 @@ class OfficeReader implements DocumentExtractor {
         } catch(org.apache.poi.openxml4j.exceptions.InvalidFormatException ex) {throw error(415,"Gói Office không hợp lệ");}
     }
     private void rejectExternal(PackageRelationship r) {
-        if(r.getTargetMode()==TargetMode.EXTERNAL) throw error(422,"Tệp có liên kết ngoài");
+        if(r.getTargetMode()!=TargetMode.EXTERNAL) return;
+        String target=r.getTargetURI().toString().toLowerCase(Locale.ROOT);
+        if(HYPERLINK_RELATIONSHIP.equals(r.getRelationshipType()) &&
+            (target.startsWith("https://") || target.startsWith("http://"))) return;
+        throw error(422,"Tệp có liên kết ngoài không được hỗ trợ");
     }
     @Override public List<Draft> read(Path file,String originalName)throws IOException {
         check(file,originalName);
@@ -116,7 +124,21 @@ class OfficeReader implements DocumentExtractor {
             String k="column"+(i+1);
             raw.put(k,values.get(i));raw.put(k+"Header",h);src.put(k,loc.get(i));
             if(field!=null && counts.get(field)==1 && !values.get(i).isBlank()){
-                draft.put(field,values.get(i).strip());src.put(field,loc.get(i));
+                String value=values.get(i).strip();
+                if("areaM2".equals(field)) {
+                    var area=AREA.matcher(value);
+                    if(area.matches()) value=area.group(1).replace(',','.');
+                    else continue;
+                }
+                draft.put(field,value);src.put(field,loc.get(i));
+            } else if("số thửa / tờ bản đồ".equals(Normalizer.normalize(h,Normalizer.Form.NFC).toLowerCase(Locale.ROOT))) {
+                var parcel=PARCEL_AND_SHEET.matcher(values.get(i));
+                if(parcel.matches()) {
+                    draft.put("parcelNo",parcel.group(1));
+                    draft.put("mapSheet",parcel.group(2));
+                    src.put("parcelNo",loc.get(i));
+                    src.put("mapSheet",loc.get(i));
+                }
             }
         }
         rows.add(new Draft(src,raw,draft));

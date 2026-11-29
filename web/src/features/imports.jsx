@@ -1,11 +1,11 @@
-import React, { useEffect, useReducer, useState } from 'react';
+import React, { useEffect, useReducer, useRef, useState } from 'react';
 import { api } from '../api/client.js';
 import { ActionForm, Badge, Box, Dialog, Feedback, Field, List, Loading, Table, useDetail } from '../components/ui.jsx';
 import { Icon } from '../components/icons.jsx';
 
 const fields = {
-  identityKey: 'Mã người dân', fullName: 'Họ và tên', address: 'Địa chỉ', locality: 'Địa bàn thửa',
-  mapSheet: 'Tờ bản đồ', parcelNo: 'Số thửa', areaM2: 'Diện tích (m²)', landUse: 'Mục đích sử dụng', crops: 'Hoa màu', characteristics: 'Đặc điểm',
+  identityKey: 'Mã người dân nội bộ', fullName: 'Họ và tên', address: 'Địa chỉ', locality: 'Địa bàn thửa',
+  mapSheet: 'Tờ bản đồ', parcelNo: 'Số hiệu thửa đất', areaM2: 'Diện tích (m²)', landUse: 'Mục đích sử dụng', crops: 'Hoa màu', characteristics: 'Đặc điểm',
 };
 const statuses = {
   QUEUED: ['Đang chờ đọc', 'neutral'], PROCESSING: ['Đang đọc', 'info'], REVIEW: ['Chờ kiểm tra', 'warning'],
@@ -29,9 +29,10 @@ function ImportStatus({ status }) {
   return <Badge tone={tone}>{label}</Badge>;
 }
 
-function RowDialog({ row, editable, save, onClose }) {
+function RowDialog({ row, editable, stale, save, onClose }) {
   const presentFields = [...new Set([...Object.keys(row.rawData ?? {}), ...Object.keys(row.sourceLocator ?? {})])];
   return <Dialog title={row.draftData?.fullName || 'Chi tiết dòng trích xuất'} onClose={onClose}>
+    {stale && <Feedback>Lô đã thay đổi. Đóng và mở lại dòng để xem phiên bản mới.</Feedback>}
     <h3>Nguồn trích xuất</h3>
     <Table label="Dữ liệu gốc và vị trí nguồn" head={['Trường', 'Giá trị gốc', 'Vị trí nguồn']} rows={presentFields.map(key =>
       [key, fields[key] ?? key, printable(row.rawData?.[key]), printable(row.sourceLocator?.[key])])} />
@@ -47,10 +48,11 @@ function Batch({ id, onChanged }) {
   const [edit, setEdit] = useState(null);
   const [selected, setSelected] = useState([]);
   const [issues, setIssues] = useState(null);
-  const [checking, setChecking] = useState(null);
+  const previousStatus = useRef(null);
+  const confirmAttempt = useRef(null);
   const path = '/imports/' + id;
   const { data, error, updating } = useDetail(path, revision);
-  const processing = pending(data?.status) || (checking !== null && checking === data?.revision && data.status === 'REVIEW');
+  const processing = pending(data?.status);
 
   useEffect(() => {
     if (!processing || error) return undefined;
@@ -59,8 +61,15 @@ function Batch({ id, onChanged }) {
   }, [processing, revision, error]);
 
   useEffect(() => {
-    if (data && checking != null && (data.status !== 'REVIEW' || checking !== data.revision)) setChecking(null);
-  }, [data, checking]);
+    if (!data) return;
+    if (pending(previousStatus.current) && !pending(data.status)) onChanged();
+    previousStatus.current = data.status;
+  }, [data, onChanged]);
+
+  useEffect(() => {
+    setSelected([]);
+    setIssues(null);
+  }, [data?.revision]);
 
   function changed() { reload(); onChanged(); }
   if (error) return <Feedback retry={reload}>{error.message}</Feedback>;
@@ -68,24 +77,33 @@ function Batch({ id, onChanged }) {
   const editable = data.status === 'REVIEW' && !processing && !updating;
   const rowsVisible = data.status === 'REVIEW' || data.status === 'CONFIRMED';
 
-  return <Box title="Dữ liệu đã trích xuất" icon="file" actions={<ImportStatus status={processing && data.status === 'REVIEW' ? 'CONFIRMING' : data.status} />}>
+  return <Box title="Dữ liệu đã trích xuất" icon="file" actions={<ImportStatus status={data.status} />}>
     {data.error && <Feedback>{issueLabel(printable(data.error))}</Feedback>}
     {processing && <Loading>Đang xử lý lô tài liệu…</Loading>}
     {editable && <p className="muted">Đối chiếu dữ liệu gốc, sửa các dòng cần thiết rồi chọn những dòng bạn muốn xác nhận.</p>}
-    {rowsVisible && <List path={path + '/rows'} refresh={revision} empty="Không có dòng nào trong lô này.">
-      {items => <Table label="Dữ liệu đã trích xuất" head={['Chọn', 'Người dân', 'Số thửa', 'Tình trạng', '']} rows={items.map(row => [
+    {editable && <p className="muted">Có thể xác nhận hồ sơ thiếu mã người dân hoặc thông tin thửa. Các trường còn thiếu sẽ hiển thị để đối chiếu sau.</p>}
+    {rowsVisible && <List key={data.revision} path={path + '/rows'} refresh={revision} empty="Không có dòng nào trong lô này.">
+      {items => <Table label="Dữ liệu đã trích xuất" head={['Chọn', 'Người dân', 'Số hiệu thửa đất', 'Tình trạng', '']} rows={items.map(row => [
         row.rowId,
         <label className="check-control"><input aria-label={'Chọn ' + (row.draftData?.fullName || row.rowId)} type="checkbox"
           disabled={!editable || row.confirmed} checked={selected.includes(row.rowId)}
           onChange={event => setSelected(values => event.target.checked ? [...values, row.rowId] : values.filter(value => value !== row.rowId))} /></label>,
-        <div className="row-title"><strong>{row.draftData?.fullName || 'Chưa có họ tên'}</strong><small>{row.draftData?.identityKey}</small></div>,
+        <div className="row-title"><strong>{row.draftData?.fullName || 'Chưa có họ tên'}</strong><small>{row.draftData?.identityKey || 'Thiếu mã người dân nội bộ'}</small></div>,
         row.draftData?.parcelNo,
         <Badge tone={row.confirmed ? 'success' : 'neutral'}>{row.confirmed ? 'Đã xác nhận' : 'Bản nháp'}</Badge>,
-        <button type="button" className="text-button" onClick={() => setEdit(row)}>{editable && !row.confirmed ? 'Kiểm tra và sửa' : 'Xem nguồn'}</button>,
+        <button type="button" className="text-button" onClick={() => setEdit({ row, revision: data.revision })}>{editable && !row.confirmed ? 'Kiểm tra và sửa' : 'Xem nguồn'}</button>,
       ])} />}
     </List>}
-    {edit && <RowDialog row={edit} editable={editable} onClose={() => setEdit(null)} save={async values => {
-      await api(path + '/rows/' + edit.rowId, { method: 'PATCH', body: { draftData: { ...edit.draftData, ...values }, revision: data.revision } });
+    {edit && <RowDialog row={edit.row} stale={edit.revision !== data.revision} editable={editable && edit.revision === data.revision} onClose={() => setEdit(null)} save={async values => {
+      try {
+        await api(path + '/rows/' + edit.row.rowId, { method: 'PATCH', body: { draftData: { ...edit.row.draftData, ...values }, revision: edit.revision } });
+      } catch (error) {
+        if (error.status === 409) {
+          reload();
+          throw new Error('Lô đã được cập nhật. Đóng và mở lại dòng để xem dữ liệu mới nhất.');
+        }
+        throw error;
+      }
       setEdit(null); setIssues(null); changed();
     }} />}
     {editable && <div className="review-actions">
@@ -93,14 +111,24 @@ function Batch({ id, onChanged }) {
         setIssues(await api(path + '/validate', { method: 'POST', body: { revision: data.revision } })); return false;
       }} />
       <ActionForm label={'Xác nhận ' + selected.length + ' dòng đã chọn'} disabled={!selected.length} icon="check" run={async () => {
-        await api(path + '/confirm', { method: 'POST', headers: { 'Idempotency-Key': id + '-' + data.revision },
-          body: { revision: data.revision, confirmedRowIds: selected } });
-        setChecking(data.revision); setSelected([]); setEdit(null); setIssues(null); changed(); return false;
+        const selection = JSON.stringify([data.revision, [...selected].sort()]);
+        if (confirmAttempt.current?.selection !== selection) {
+          confirmAttempt.current = { selection, key: crypto.randomUUID() };
+        }
+        try {
+          await api(path + '/confirm', { method: 'POST', headers: { 'Idempotency-Key': confirmAttempt.current.key },
+            body: { revision: data.revision, confirmedRowIds: selected } });
+        } catch (error) {
+          if (error.status === 409) changed();
+          throw error;
+        }
+        confirmAttempt.current = null;
+        setSelected([]); setEdit(null); setIssues(null); changed(); return false;
       }} />
     </div>}
     {issues && (issues.issues?.length > 0
       ? <ul className="validation-list" aria-label="Kết quả kiểm tra">{issues.issues.map((issue, index) =>
-        <li key={issue.rowId + '-' + index}>{issueLabel(issue.code)} <small>{issue.rowId}</small></li>)}</ul>
+        <li key={issue.rowId + '-' + index}>{issue.name || 'Dòng chưa có họ tên'} · {issueLabel(issue.code)}</li>)}</ul>
       : <Feedback tone="success">Không phát hiện lỗi trong các dòng được kiểm tra.</Feedback>)}
   </Box>;
 }
@@ -108,13 +136,18 @@ function Batch({ id, onChanged }) {
 export default function Imports({ projectId }) {
   const [id, setId] = useState(null);
   const [revision, reload] = useReducer(value => value + 1, 0);
+  const uploadAttempt = useRef(null);
   const path = '/projects/' + projectId + '/imports';
   return <div className="page-stack">
     <Box title="Nhập tài liệu Word và Excel" icon="upload">
       <ActionForm reset className="upload-area" label="Tải lên và trích xuất" icon="upload" run={async values => {
         const body = new FormData();
         body.set('file', values.file);
-        const batch = await api(path, { method: 'POST', body, headers: { 'Idempotency-Key': crypto.randomUUID() } });
+        if (uploadAttempt.current?.file !== values.file || uploadAttempt.current?.projectId !== projectId) {
+          uploadAttempt.current = { file: values.file, projectId, key: crypto.randomUUID() };
+        }
+        const batch = await api(path, { method: 'POST', body, headers: { 'Idempotency-Key': uploadAttempt.current.key } });
+        uploadAttempt.current = null;
         setId(batch.batchId); reload(); return 'Đã nhận tệp. Lô đang được xử lý.';
       }}>
         <Field label="Tệp Word hoặc Excel" name="file" type="file" accept=".docx,.xlsx" required hint="Hỗ trợ DOCX, XLSX. Dung lượng tối đa 8 MB." />

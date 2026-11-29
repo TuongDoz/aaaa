@@ -39,7 +39,7 @@ class Work {
             SELECT pc.id AS "projectCitizenId",a.membership_id AS "membershipId",c.full_name AS "fullName",
                    c.identity_key AS "identityKey",(SELECT count(*) FROM step_result r
                      WHERE r.project_citizen_id=pc.id AND r.status='GREEN') AS completed
-            FROM assignment a JOIN project_citizen pc ON pc.id=a.project_citizen_id JOIN citizen c ON c.id=pc.citizen_id
+            FROM assignment a JOIN project_citizen pc ON pc.id=a.project_citizen_id JOIN project_person c ON c.project_citizen_id=pc.id
             WHERE a.project_id=? AND a.membership_id=? AND a.ended_at IS NULL ORDER BY c.full_name,pc.id
             """,page,size,p,member);
     }

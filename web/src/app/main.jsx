@@ -16,7 +16,9 @@ const navigation = {
   ADMIN: [['accounts', 'Quản lý tài khoản', 'shield']],
 };
 const pages = { accounts: Accounts, projects: Projects, statistics: Statistics, schedules: Schedules, notices: Notices };
-const today = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'long', timeZone: 'Asia/Ho_Chi_Minh' });
+const currentTime = new Intl.DateTimeFormat('vi-VN', {
+  dateStyle: 'long', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh',
+});
 
 function Logo({ dark = false }) {
   return <div className={'logo' + (dark ? ' logo--dark' : '')}>
@@ -64,6 +66,18 @@ function NavLinks({ items, page, onNavigate }) {
 }
 
 function Workspace({ user, rememberLogout }) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const updateTime = () => setNow(new Date());
+    const timer = window.setInterval(updateTime, 30_000);
+    document.addEventListener('visibilitychange', updateTime);
+    window.addEventListener('focus', updateTime);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', updateTime);
+      window.removeEventListener('focus', updateTime);
+    };
+  }, []);
   const items = navigation[user.role];
   const validPage = () => items.find(([id]) => location.hash === '#' + id)?.[0] ?? items[0][0];
   const [page, setPage] = useState(validPage);
@@ -109,7 +123,7 @@ function Workspace({ user, rememberLogout }) {
       <header className="topbar">
         <button type="button" className="icon-button mobile-menu" aria-label="Mở điều hướng" onClick={() => setMobileOpen(true)}><Icon name="menu" /></button>
         <div className="breadcrumb"><span>Không gian làm việc</span><Icon name="chevron" size={15} /><strong>{label}</strong></div>
-        <div className="topbar-date"><Icon name="calendar" size={17} /><time>{today.format(new Date())}</time></div>
+        <div className="topbar-date"><Icon name="calendar" size={17} /><time dateTime={now.toISOString()}>{currentTime.format(now)}</time></div>
         <div className="profile topbar-profile">{profile}</div>
       </header>
       <main ref={main} id="main-content" className="content" tabIndex={-1}>

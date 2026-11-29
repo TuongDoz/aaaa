@@ -82,7 +82,7 @@ class Progress {
             SELECT pc.id AS "projectCitizenId",a.membership_id AS "membershipId",c.full_name AS "fullName",c.address,c.identity_key AS "identityKey",
                    coalesce(r.status,'GRAY') status,r.note,coalesce(r.version,0) AS "resultVersion",
                    x.parcels AS "parcelCount",x.area AS "totalAreaM2",x.incomplete AS "areaIncomplete"
-            FROM assignment a JOIN project_citizen pc ON pc.id=a.project_citizen_id JOIN citizen c ON c.id=pc.citizen_id
+            FROM assignment a JOIN project_citizen pc ON pc.id=a.project_citizen_id JOIN project_person c ON c.project_citizen_id=pc.id
             LEFT JOIN step_result r ON r.project_citizen_id=pc.id AND r.step_no=?
             CROSS JOIN LATERAL (SELECT count(*) parcels,sum(area_m2) area,count(*)<>count(area_m2) incomplete FROM parcel z WHERE z.project_citizen_id=pc.id) x
             WHERE a.membership_id=? AND a.ended_at IS NULL AND strpos(lower(c.full_name),lower(?))>0

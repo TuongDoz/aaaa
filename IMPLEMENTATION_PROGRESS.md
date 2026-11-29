@@ -33,3 +33,7 @@
 
 - T26 còn xác minh TLS khi chạy qua mạng, thử tải trên dữ liệu đại diện, diễn tập phục hồi cả cụm ứng dụng và đối chiếu RPO/RTO với mục tiêu đã được duyệt.
 - T27 cần đại diện nghiệp vụ chạy UAT và quyết định bàn giao. Chạy local tại `http://127.0.0.1:5173`. Hướng dẫn khởi động và vị trí thông tin đăng nhập trong [README.md](README.md).
+
+## Quản lý người dân thủ công ngày 29/11/2026
+- API danh sách, thêm có khóa idempotency, sửa và xóa có version/phân quyền người phụ trách. Migration V4 bổ sung hồ sơ riêng theo dự án; màn hình 12 bước và chuyển giao đọc cùng thông tin hiệu lực. Xóa giữ lịch sử phân công và kết quả.
+- Giao diện thêm tìm kiếm, form nhập họ tên/mã/địa chỉ và xác nhận xóa. Không chạy bộ kiểm thử theo yêu cầu người dùng. Chưa nghiệm thu thao tác trên trình duyệt.
