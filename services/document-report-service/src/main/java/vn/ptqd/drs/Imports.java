@@ -104,6 +104,49 @@ class Imports {
         db.update("update import_batch set revision=revision+1,last_error=null,updated_at=now() where id=?",b);
         return Map.of("rowId",row,"draftData",value,"validation",List.of(),"revision",revision+1);
     }
+    @Transactional
+    public Map<String,Object> merge(String bearer,UUID b,long revision,List<UUID> rowIds){
+        var batch=owned(bearer,b,true);revision(batch,revision);
+        if(rowIds==null || rowIds.size()<2) throw error(422,"Cần ít nhất 2 dòng để hợp nhất");
+        var uniqueIds=new LinkedHashSet<>(rowIds);
+        if(uniqueIds.size()<2) throw error(422,"Danh sách dòng hợp nhất bị trùng");
+        var all=rows(b,0,5000);
+        var byId=new LinkedHashMap<UUID,Row>();
+        for(var r:all) byId.put(r.rowId(),r);
+        var group=new ArrayList<Row>();
+        for(UUID rowId:uniqueIds){
+            Row r=byId.get(rowId);
+            if(r==null || r.confirmed()) throw error(409,"Dòng không hợp lệ hoặc đã xác nhận");
+            group.add(r);
+        }
+        Row primary=group.getFirst();
+        var merged=new LinkedHashMap<String,String>();
+        primary.draftData().fields().forEachRemaining(e->{
+            if(e.getValue()!=null && !e.getValue().isNull()) merged.put(e.getKey(),e.getValue().asText());
+        });
+        for(int i=1;i<group.size();i++){
+            Row other=group.get(i);
+            other.draftData().fields().forEachRemaining(e->{
+                if(e.getValue()==null || e.getValue().isNull()) return;
+                String val=e.getValue().asText().strip();
+                if(val.isBlank()) return;
+                String k=e.getKey();
+                String existing=merged.getOrDefault(k,"").strip();
+                if(existing.isBlank()){
+                    merged.put(k,val);
+                } else if("characteristics".equals(k) && !existing.contains(val)){
+                    merged.put(k,existing+" · "+val);
+                }
+            });
+        }
+        db.update("update import_row set draft_data=?::jsonb,validation='[]',edited_by=? where id=? and batch_id=? and not confirmed",
+                jobs.encode(merged),batch.ownerId(),primary.rowId(),b);
+        for(int i=1;i<group.size();i++){
+            db.update("delete from import_row where id=? and batch_id=? and not confirmed",group.get(i).rowId(),b);
+        }
+        db.update("update import_batch set revision=revision+1,last_error=null,updated_at=now() where id=?",b);
+        return Map.of("mergedRowId",primary.rowId(),"removedCount",group.size()-1,"revision",revision+1);
+    }
     Map<String,Object> payload(Batch b,Collection<Row> rows){
         return Map.of("actorId",b.ownerId,"batchId",b.id,"revision",b.revision,"rows",rows.stream().map(r->Map.of("rowId",r.rowId,"draftData",r.draftData,"sourceLocator",r.sourceLocator)).toList());
     }
@@ -138,10 +181,18 @@ class Imports {
         var b=find(id,false);var drafts=office.read(files.resolve(b.fileRef.toString()),b.name);
         return ()->{
             int n=0;
-            for(var d:drafts)db.update("""
+            for(var d:drafts){
+                UUID rowId=UUID.randomUUID();
+                var values=new LinkedHashMap<>(d.values());
+                String code=values.get("identityKey");
+                if(code==null || code.isBlank()){
+                    values.put("identityKey","HS-"+rowId.toString().substring(0,8).toUpperCase(Locale.ROOT));
+                }
+                db.update("""
                     insert into import_row(id,batch_id,row_no,source_locator,raw_data,draft_data)
                     values(?,?,?,?::jsonb,?::jsonb,?::jsonb)
-                    """,UUID.randomUUID(),id,++n,jobs.encode(d.source()),jobs.encode(d.raw()),jobs.encode(d.values()));
+                    """,rowId,id,++n,jobs.encode(d.source()),jobs.encode(d.raw()),jobs.encode(values));
+            }
             db.update("update import_batch set status='REVIEW',revision=1,updated_at=now() where id=? and status in ('QUEUED','PROCESSING')",id);
         };
     }

@@ -1,14 +1,14 @@
-import React, { useReducer, useRef, useState } from 'react';
+import React, { useEffect, useReducer, useRef, useState } from 'react';
 import { api, params } from '../api/client.js';
 import { ActionForm, Badge, Box, Dialog, Empty, Feedback, Field, List, Loading, Meter, ScheduleBadge,
-  SearchField, Segments, Table, Title, dateTime, useDebounced, useDetail, useEmployeeNames } from '../components/ui.jsx';
+  SearchField, Segments, Table, Title, dateOnly, dateTime, useDebounced, useDetail, useEmployeeNames } from '../components/ui.jsx';
 import { Icon } from '../components/icons.jsx';
 import { ScheduleEditor } from './schedules.jsx';
 import { CreateAccountDialog } from './accounts.jsx';
-import Imports, { AddFileDialog } from './imports.jsx';
+import Imports from './imports.jsx';
 import ProjectCitizens from './citizens.jsx';
 
-const outcomes = { GRAY: 'Chưa xong', GREEN: 'Thành công', RED: 'Từ chối / vướng mắc' };
+const outcomes = { GRAY: 'Chưa xong', GREEN: 'Đồng ý', RED: 'Từ chối' };
 const tones = { GREEN: 'success', RED: 'danger' };
 const stepLabel = number => 'Bước ' + String(number).padStart(2, '0');
 const initials = name => name?.trim().split(/\s+/).slice(-2).map(part => part[0]).join('').toUpperCase() || 'NV';
@@ -49,17 +49,86 @@ function Discovery({ onClose, onChanged }) {
   </Dialog>;
 }
 
-export default function Projects({ user, navigate }) {
+function parseProjectHash() {
+  const raw = window.location.hash.replace(/^#/, '');
+  const [pathPart, queryPart = ''] = raw.split('?');
+  const parts = pathPart.split('/').filter(Boolean);
+  if (parts[0] !== 'projects') return { projectId: null, subview: null, tab: 'steps' };
+  const query = new URLSearchParams(queryPart);
+  return {
+    projectId: parts[1] || null,
+    subview: parts[2] || null,
+    tab: query.get('tab') || 'steps',
+  };
+}
+
+export default function Projects({ user, navigate, target, clearTarget }) {
   const director = user.role === 'DIRECTOR';
   const [selected, setSelected] = useState(null);
+  const [route, setRoute] = useState(parseProjectHash);
   const [employee, setEmployee] = useState(null);
   const [search, setSearch] = useState('');
   const [mode, setMode] = useState(null);
   const [notice, setNotice] = useState('');
   const projectPanel = useRef(null);
+  const pushedToDetail = useRef(false);
+  const pushedSubview = useRef(false);
   const term = useDebounced(search);
   const [revision, reload] = useReducer(value => value + 1, 0);
-  const openProject = project => { setSelected(project); window.scrollTo(0, 0); };
+
+  const openProject = (project, nextTab = 'steps', replace = false) => {
+    const nextHash = '#projects/' + project.id + '?tab=' + nextTab;
+    if (replace) window.history.replaceState(null, '', nextHash);
+    else window.location.hash = nextHash;
+    pushedToDetail.current = !replace;
+    pushedSubview.current = false;
+    setSelected(project);
+    setRoute({ projectId: project.id, subview: null, tab: nextTab });
+    window.scrollTo(0, 0);
+  };
+
+  useEffect(() => {
+    const syncRoute = () => {
+      const next = parseProjectHash();
+      if (!next.subview) pushedSubview.current = false;
+      setRoute(next);
+      if (!next.projectId) {
+        pushedToDetail.current = false;
+        setSelected(null);
+        reload();
+      }
+    };
+    window.addEventListener('hashchange', syncRoute);
+    window.addEventListener('popstate', syncRoute);
+    return () => {
+      window.removeEventListener('hashchange', syncRoute);
+      window.removeEventListener('popstate', syncRoute);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!target?.projectId) return;
+    let active = true;
+    api('/projects?size=200').then(res => {
+      if (!active) return;
+      const match = (res?.items ?? []).find(p => p.id === target.projectId);
+      if (match) openProject(match, target.tab || 'steps', true);
+      clearTarget?.();
+    }).catch(() => { if (active) clearTarget?.(); });
+    return () => { active = false; };
+  }, [target]);
+
+  useEffect(() => {
+    if (!route.projectId || selected?.id === route.projectId) return;
+    if (director && !employee?.id) return;
+    let active = true;
+    api('/projects' + params({ employeeId: employee?.id, size: 200 })).then(res => {
+      if (!active) return;
+      const match = (res?.items ?? []).find(p => p.id === route.projectId);
+      if (match) setSelected(match);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [route.projectId, selected?.id, director, employee?.id]);
   const projectTable = <Box title={employee ? 'Dự án của ' + employee.fullName : 'Danh sách dự án'} icon="folder">
     {director && !employee ? <Empty icon="users">Chọn một nhân viên để xem các dự án được giao.</Empty> :
       <List path={'/projects' + params({ employeeId: employee?.id })} refresh={revision}
@@ -78,8 +147,41 @@ export default function Projects({ user, navigate }) {
       </List>}
   </Box>;
 
-  if (selected) return <ProjectDetail key={selected.id} project={selected} director={director} employee={employee} user={user}
-    back={() => { setSelected(null); reload(); window.scrollTo(0, 0); }} />;
+  if (selected && route.projectId === selected.id) return <ProjectDetail key={selected.id} project={selected} director={director} employee={employee} user={user}
+    tab={route.tab} subview={route.subview}
+    onTabChange={nextTab => {
+      window.history.replaceState(null, '', '#projects/' + selected.id + '?tab=' + nextTab);
+      setRoute(prev => ({ ...prev, subview: null, tab: nextTab }));
+    }}
+    onOpenSubview={name => {
+      pushedSubview.current = true;
+      window.location.hash = '#projects/' + selected.id + '/' + name + '?tab=' + route.tab;
+      setRoute(prev => ({ ...prev, subview: name }));
+      window.scrollTo(0, 0);
+    }}
+    onCloseSubview={() => {
+      const detailHash = '#projects/' + selected.id + '?tab=' + route.tab;
+      if (pushedSubview.current && parseProjectHash().subview) {
+        pushedSubview.current = false;
+        window.history.back();
+      } else {
+        if (parseProjectHash().subview) window.history.replaceState(null, '', detailHash);
+        setRoute(prev => ({ ...prev, subview: null }));
+      }
+      window.scrollTo(0, 0);
+    }}
+    back={() => {
+      if (pushedToDetail.current) {
+        pushedToDetail.current = false;
+        window.history.back();
+      } else {
+        window.location.hash = '#projects';
+        setSelected(null);
+        setRoute({ projectId: null, subview: null, tab: 'steps' });
+        reload();
+      }
+      window.scrollTo(0, 0);
+    }} />;
 
   return <>
     <Title title={director ? 'Theo dõi nhân viên' : 'Dự án của tôi'}
@@ -120,29 +222,92 @@ export default function Projects({ user, navigate }) {
   </>;
 }
 
-function ProjectDetail({ project, director, employee, user, back }) {
-  const [tab, setTab] = useState('steps');
-  const [addFileOpen, setAddFileOpen] = useState(false);
+function ShareProjectDialog({ project, onClose, onShared }) {
+  const [search, setSearch] = useState('');
+  const [revision, reload] = useReducer(value => value + 1, 0);
+  const [busyId, setBusyId] = useState(null);
+  const [feedback, setFeedback] = useState(null);
+  const term = useDebounced(search, 150);
+  const directory = useDetail('/accounts/employees' + params({ search: term, size: 50 }), revision);
+  const memberships = useDetail('/projects/' + project.id + '/memberships?size=200', revision);
+  const memberIds = new Set((memberships.data?.items ?? []).map(m => m.employeeId));
+  const query = search.trim().toLowerCase();
+  const candidates = (directory.data?.items ?? [])
+    .filter(person => person.id !== project.createdBy)
+    .filter(person => !query || person.fullName?.toLowerCase().includes(query) || person.username?.toLowerCase().includes(query));
+
+  async function invite(person) {
+    setBusyId(person.id);
+    setFeedback(null);
+    try {
+      await api('/projects/' + project.id + '/memberships', { method: 'POST', body: { employeeId: person.id } });
+      setFeedback({ ok: true, text: 'Đã chia sẻ dự án cho ' + person.fullName + '.' });
+      reload();
+      onShared?.();
+    } catch (error) {
+      setFeedback({ ok: false, text: error.message });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  return <Dialog title={'Chia sẻ dự án · ' + project.name} onClose={onClose}>
+    <div className="page-stack">
+      <p className="muted">Nhân viên được chia sẻ sẽ làm việc độc lập trên phần việc của mình và không xem được dữ liệu hay tiến độ của người khác.</p>
+      <SearchField label="Tìm nhân viên theo tên hoặc tài khoản" value={search} onChange={setSearch} />
+      {feedback && <Feedback tone={feedback.ok ? 'success' : 'error'}>{feedback.text}</Feedback>}
+      {directory.error ? <Feedback retry={reload}>{directory.error.message}</Feedback> :
+        !directory.data ? <Loading>Đang tải danh sách nhân viên…</Loading> :
+          candidates.length ? <Table label="Danh sách nhân viên" head={['Nhân viên', '']} rows={candidates.map(person => [
+            person.id,
+            <div className="person"><span className="avatar" aria-hidden="true">{initials(person.fullName)}</span>
+              <div className="row-title"><strong>{person.fullName}</strong><small>{person.username}</small></div></div>,
+            memberIds.has(person.id)
+              ? <Badge tone="success">Đã chia sẻ</Badge>
+              : <button type="button" className="primary" disabled={busyId === person.id} onClick={() => invite(person)}>
+                {busyId === person.id ? 'Đang chia sẻ…' : 'Chia sẻ'}
+              </button>,
+          ])} /> : <Empty icon="users">{search ? 'Không tìm thấy nhân viên phù hợp.' : 'Không có nhân viên khác để chia sẻ.'}</Empty>}
+    </div>
+  </Dialog>;
+}
+
+function ProjectDetail({ project, director, employee, user, tab, subview, onTabChange, onOpenSubview, onCloseSubview, back }) {
   const [detailRevision, reloadDetail] = useReducer(value => value + 1, 0);
-  const items = [['steps', '12 bước', 'map']];
+  const importPage = subview === 'imports' && !director;
+  const shareOpen = subview === 'share';
+  if (importPage) {
+    return <>
+      <button type="button" className="text-button" onClick={() => { reloadDetail(); onCloseSubview(); }}>
+        <Icon name="back" size={18} /> Quay lại dự án
+      </button>
+      <Title title={project.name} compact />
+      <Imports key={detailRevision} projectId={project.id} project={project} user={user} />
+    </>;
+  }
+  const items = [
+    ['steps', 'Quy trình', 'map'],
+    ['citizens', director ? 'Hồ sơ người dân' : 'Hồ sơ người dân phụ trách', 'users'],
+  ];
   if (!director && project.createdBy === user.accountId) items.push(['schedule', 'Lịch trình', 'calendar']);
-  if (!director) items.push(['imports', 'Nhập tài liệu', 'upload']);
   if (director) items.push(['members', 'Thành viên', 'users'], ['assignments', 'Chuyển giao', 'swap']);
   return <>
     <button type="button" className="text-button" onClick={back}><Icon name="back" size={18} /> Về danh sách</button>
-    <Title title={project.name} description={['Mã dự án: ' + project.identityKey, project.documentRef && ('Số hiệu: ' + project.documentRef), employee?.fullName].filter(Boolean).join(' · ')}>
-      <ScheduleBadge status={project.scheduleStatus} />
-      {!director && <button type="button" className="primary" onClick={() => setAddFileOpen(true)}>
-        <Icon name="upload" size={18} />Add file
+    <Title title={project.name} description={employee?.fullName || undefined}>
+      {(director || project.createdBy === user.accountId) && <button type="button" className="primary" onClick={() => onOpenSubview('share')}>
+        <Icon name="users" size={18} />Chia sẻ dự án
+      </button>}
+      {!director && <button type="button" className="primary" onClick={() => onOpenSubview('imports')}>
+        <Icon name="upload" size={18} />Nhập tài liệu
       </button>}
     </Title>
-    <Segments label="Nội dung dự án" items={items} active={tab} onChange={setTab} />
+    <Segments label="Nội dung dự án" items={items} active={tab} onChange={onTabChange} />
     {tab === 'steps' && <Progress key={detailRevision} projectId={project.id} employeeId={employee?.id} director={director} />}
+    {tab === 'citizens' && <ProjectCitizens key={detailRevision} projectId={project.id} director={director} onChanged={reloadDetail} />}
     {tab === 'schedule' && <ScheduleEditor projectId={project.id} />}
-    {tab === 'imports' && <Imports key={detailRevision} projectId={project.id} />}
     {tab === 'members' && <Members projectId={project.id} />}
     {tab === 'assignments' && <Assignments projectId={project.id} employeeId={employee.id} />}
-    {addFileOpen && <AddFileDialog projectId={project.id} onClose={() => setAddFileOpen(false)} onChanged={reloadDetail} />}
+    {shareOpen && <ShareProjectDialog project={project} onClose={onCloseSubview} onShared={reloadDetail} />}
   </>;
 }
 
@@ -184,7 +349,7 @@ function Progress({ projectId, employeeId, director }) {
   const citizenPanel = useRef(null);
   const [revision, reload] = useReducer(value => value + 1, 0);
   const { data, error } = useDetail('/projects/' + projectId + '/steps' + params({ employeeId }), revision);
-  if (error) return <><Feedback retry={reload}>{error.message}</Feedback><ProjectCitizens projectId={projectId} director={director} onChanged={reload} /></>;
+  if (error) return <Feedback retry={reload}>{error.message}</Feedback>;
   if (!data) return <Loading>Đang tải tiến độ…</Loading>;
   return <>
     <Box title="Quy trình 12 bước" icon="map" actions={<Meter value={data.projectProgress} label="Tiến độ phạm vi đang xem" />}>
@@ -199,12 +364,11 @@ function Progress({ projectId, employeeId, director }) {
         </Badge>
         <Meter value={item.percent} label={'Tiến độ ' + stepLabel(item.stepNo)} tone={tones[item.color]} />
         <div className="step-times">
-          <small>Bắt đầu: {item.start || item.startsAt ? dateTime(item.start ?? item.startsAt) : 'Chưa thiết lập'}</small>
-          <small>Kết thúc: {item.end || item.endsAt ? dateTime(item.end ?? item.endsAt) : 'Chưa thiết lập'}</small>
+          <small>Bắt đầu: {item.start || item.startsAt ? dateOnly(item.start ?? item.startsAt) : 'Chưa thiết lập'}</small>
+          <small>Kết thúc: {item.end || item.endsAt ? dateOnly(item.end ?? item.endsAt) : 'Chưa thiết lập'}</small>
         </div>
       </button>)}</div>
     </Box>
-    <ProjectCitizens projectId={projectId} director={director} onChanged={reload} />
     {step && <div ref={citizenPanel}>
       <Citizens key={step + '-' + revision} projectId={projectId} employeeId={employeeId} step={step} director={director} onSaved={reload} />
     </div>}
@@ -214,47 +378,73 @@ function Progress({ projectId, employeeId, director }) {
 function Citizens({ projectId, employeeId, step, director, onSaved }) {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
-  const [entry, setEntry] = useState(null);
-  const [resultStatus, setResultStatus] = useState('GRAY');
+  const [rejecting, setRejecting] = useState(null);
+  const [busyId, setBusyId] = useState(null);
+  const [saveError, setSaveError] = useState(null);
   const [revision, reload] = useReducer(value => value + 1, 0);
   const term = useDebounced(search);
   const path = '/projects/' + projectId + '/steps/' + step + '/citizens';
+
+  async function approve(person) {
+    setBusyId(person.projectCitizenId);
+    setSaveError(null);
+    try {
+      await api(path + '/' + person.projectCitizenId + '/result', {
+        method: 'PUT',
+        body: { status: 'GREEN', note: person.note ?? '', version: person.resultVersion },
+      });
+      reload();
+      onSaved();
+    } catch (error) {
+      setSaveError(error.message);
+      if (error.status === 409) reload();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   return <Box title={stepLabel(step) + ' · Người dân và thửa đất'} icon="users">
     <div className="filter-bar">
       <SearchField label="Tìm người dân" value={search} onChange={setSearch} />
-      <label className="field">Kết quả<select value={status} onChange={event => setStatus(event.target.value)}>
-        <option value="">Tất cả kết quả</option>{Object.entries(outcomes).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      <label className="field">Tình trạng<select value={status} onChange={event => setStatus(event.target.value)}>
+        <option value="">Tất cả tình trạng</option>{Object.entries(outcomes).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></label>
     </div>
+    {saveError && <Feedback>{saveError}</Feedback>}
     <List path={path + params({ employeeId, search: term, status })} refresh={revision} empty="Không có hồ sơ phù hợp trong bước này.">
-      {items => <Table label="Người dân và thửa đất" head={['Người dân', 'Số thửa', 'Diện tích (m²)', 'Kết quả', '']} rows={items.map(person => [
+      {items => <Table label="Người dân và thửa đất" head={['Người dân', 'Số thửa', 'Diện tích (m²)', 'Tình trạng', 'Lý do từ chối', '']} rows={items.map(person => [
         person.projectCitizenId, <div className="row-title"><strong>{person.fullName}</strong><small>{person.identityKey}</small></div>,
         person.parcelCount, person.totalAreaM2 == null ? 'Chưa xác định' : person.totalAreaM2 + (person.areaIncomplete ? ' (chưa đủ)' : ''),
         <Badge tone={tones[person.status]}>{outcomes[person.status]}</Badge>,
-        <button type="button" className="text-button" onClick={() => {
-          setResultStatus(person.status);
-          setEntry(person);
-        }}>Chi tiết</button>,
+        person.status === 'RED' && person.note ? person.note : '',
+        director ? null : <div className="row-actions">
+          <button type="button" className="text-button" disabled={busyId === person.projectCitizenId}
+            onClick={() => approve(person)}>
+            {busyId === person.projectCitizenId ? 'Đang lưu…' : 'Đồng ý'}
+          </button>
+          <button type="button" className="danger-button" disabled={busyId === person.projectCitizenId}
+            onClick={() => { setSaveError(null); setRejecting(person); }}>
+            Từ chối
+          </button>
+        </div>,
       ])} />}
     </List>
-    {entry && <Dialog title={entry.fullName} onClose={() => setEntry(null)}>
-      {entry.note && <p className="detail-block">{entry.note}</p>}
-      <List path={'/projects/' + projectId + '/citizens/' + entry.projectCitizenId + '/parcels' + params({ employeeId, stepNo: step })} empty="Hồ sơ này chưa có thửa đất.">
-        {items => <Table label="Các thửa đất" head={['Địa bàn', 'Tờ bản đồ', 'Số thửa', 'Diện tích (m²)', 'Mục đích', 'Hoa màu', 'Đặc điểm']}
-          rows={items.map(parcel => [parcel.id, parcel.locality, parcel.mapSheet, parcel.parcelNo, parcel.areaM2, parcel.landUse, parcel.crops, parcel.characteristics])} />}
-      </List>
-      {!director && <ActionForm label="Lưu kết quả" icon="check" run={async body => {
+    {rejecting && <Dialog title={'Từ chối · ' + rejecting.fullName} onClose={() => setRejecting(null)}>
+      <ActionForm label="Xác nhận từ chối" variant="danger-button" icon="check" run={async body => {
         const note = body.note.trim();
-        if (body.status === 'RED' && !note) throw new Error('Vui lòng nhập lý do từ chối hoặc vướng mắc vào ô Ghi chú.');
-        await api(path + '/' + entry.projectCitizenId + '/result', { method: 'PUT', body: { ...body, note, version: entry.resultVersion } });
-        setEntry(null); reload(); onSaved();
+        if (!note) throw new Error('Vui lòng nhập lý do từ chối.');
+        await api(path + '/' + rejecting.projectCitizenId + '/result', {
+          method: 'PUT',
+          body: { status: 'RED', note, version: rejecting.resultVersion },
+        });
+        setRejecting(null); reload(); onSaved();
       }}>
-        <label className="field">Kết quả<select name="status" value={resultStatus} onChange={event => setResultStatus(event.target.value)}>
-          {Object.entries(outcomes).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-        </select></label>
-        <Field label="Ghi chú" name="note" defaultValue={entry.note ?? ''} required={resultStatus === 'RED'} maxLength={4000}
-          hint={resultStatus === 'RED' ? 'Nhập lý do từ chối hoặc nội dung vướng mắc để lưu kết quả.' : 'Có thể ghi thêm nội dung làm việc.'} />
-      </ActionForm>}
+        <Field label="Lý do từ chối" name="note" defaultValue={rejecting.note ?? ''} required maxLength={4000}
+          hint="Nhập lý do từ chối cho hồ sơ này." />
+      </ActionForm>
+      <div className="review-actions">
+        <button type="button" onClick={() => setRejecting(null)}>Hủy</button>
+      </div>
     </Dialog>}
   </Box>;
 }

@@ -41,7 +41,7 @@ class Schedules {
             id=UUID.randomUUID();
             s.db.update("INSERT INTO schedule(id,project_id,scope_key,revision,status,created_by) SELECT ?,?,'PROJECT',coalesce(max(revision),0)+1,'DRAFT',? FROM schedule WHERE project_id=?",id,p,Actor.current().id(),p);
         } else {
-            int n=s.db.update("UPDATE schedule SET status='DRAFT',version=version+1,submitted_at=NULL WHERE id=? AND project_id=? AND version=? AND status IN ('DRAFT','REJECTED')",id,p,r.version);
+            int n=s.db.update("UPDATE schedule SET status='DRAFT',version=version+1,submitted_at=NULL WHERE id=? AND project_id=? AND version=? AND status IN ('DRAFT','REJECTED','SUBMITTED')",id,p,r.version);
             ApiFailure.require(n==1,409,"VERSION_CONFLICT");
             s.db.update("DELETE FROM step_window WHERE schedule_id=?",id);
         }
@@ -72,6 +72,14 @@ class Schedules {
         var row=s.one("SELECT project_id FROM schedule WHERE id=?",id); UUID p=(UUID)row.get("project_id"); creator(p);
         int n=s.db.update("UPDATE schedule SET status='SUBMITTED',submitted_at=now(),version=version+1 WHERE id=? AND version=? AND status='DRAFT' AND (SELECT count(*) FROM step_window WHERE schedule_id=?)=12",id,req.version,id);
         ApiFailure.require(n==1,409,"VERSION_CONFLICT");s.audit(p,Actor.current().id(),"SUBMITTED","schedule",id);return details(id);
+    }
+    @PostMapping("/schedules/{id}/cancel")
+    Map<String,Object> cancel(@PathVariable UUID id,@Valid @RequestBody Version req) {
+        Actor.current().requireRole("EMPLOYEE");
+        s.writable(Actor.current().id());
+        var row=s.one("SELECT project_id FROM schedule WHERE id=?",id); UUID p=(UUID)row.get("project_id"); creator(p);
+        int n=s.db.update("UPDATE schedule SET status='DRAFT',submitted_at=NULL,version=version+1 WHERE id=? AND version=? AND status='SUBMITTED'",id,req.version);
+        ApiFailure.require(n==1,409,"VERSION_CONFLICT");s.audit(p,Actor.current().id(),"CANCELLED","schedule",id);return details(id);
     }
     @PostMapping("/schedules/{id}/{decision:approve|reject}")
     Map<String,Object> decide(@PathVariable UUID id,@PathVariable String decision,@Valid @RequestBody Version req) {

@@ -21,6 +21,7 @@ class Api {
     record NewAccount(@NotBlank @Size(max=160) String username,@NotBlank @Size(max=200) String fullName,@Email @Size(max=320) String email,@Size(max=40) String phone,@NotBlank String role,@NotBlank @Size(max=72) String initialPassword){}
     record Edit(@Size(max=200) String fullName,@Email @Size(max=320) String email,@Size(max=40) String phone,@NotNull @Positive Long version){}
     record Reset(@NotBlank @Size(max=72) String newPassword,@Positive @NotNull Long version){}
+    record ChangePassword(@NotBlank @Size(max=72) String currentPassword,@NotBlank @Size(max=72) String newPassword,@Positive @NotNull Long version){}
     record Status(@NotNull Boolean active,@Positive @NotNull Long version){}
     private final Sessions sessions;
     private final Accounts accounts;
@@ -53,7 +54,12 @@ class Api {
         
         return accounts.list(actor,role,page,size,search,sort);
     }
+    @GetMapping("/api/v1/accounts/employees") Map<String,Object> employees(@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="20") int size,@RequestParam(defaultValue="") String search){
+        return accounts.directory(page,size,search);
+    }
     @GetMapping("/api/v1/accounts/me") Map<String,Object> me(@AuthenticationPrincipal Sessions.Actor a){return accounts.get(a.accountId(),a);}
+    @PatchMapping("/api/v1/accounts/me") Map<String,Object> editMe(@AuthenticationPrincipal Sessions.Actor a,@Valid @RequestBody Edit input){return accounts.edit(a,a.accountId(),input);}
+    @PostMapping("/api/v1/accounts/me/password") Sessions.Grant changePassword(@AuthenticationPrincipal Sessions.Actor a,@Valid @RequestBody ChangePassword input){return accounts.changeOwnPassword(a,input);}
     @PostMapping("/api/v1/accounts") @ResponseStatus(org.springframework.http.HttpStatus.CREATED)
     Map<String,Object> create(@AuthenticationPrincipal Sessions.Actor a,@Valid @RequestBody NewAccount input){return accounts.create(a,input);}
     @PatchMapping("/api/v1/accounts/{id}") Map<String,Object> edit(@AuthenticationPrincipal Sessions.Actor a,@PathVariable UUID id,@Valid @RequestBody Edit input){return accounts.edit(a,id,input);}

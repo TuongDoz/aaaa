@@ -69,6 +69,15 @@ class Accounts implements ApplicationRunner {
         return Map.of("items",db.queryForList("select "+VIEW+filter+" order by "+order+", id limit ? offset ?",filterRole,filterRole,search,search,size,(long)page*size),
            "page",page,"size",size,"total",db.queryForObject("select count(*)"+filter,Long.class,filterRole,filterRole,search,search));
     }
+    @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Map<String,Object> directory(int page,int size,String search){
+        if(page<0 || size<1 || size>200) throw Fault.invalid();
+        String q=search==null?"":search.strip();
+        String filter=" from account where role='EMPLOYEE' and active=true and (strpos(lower(full_name),lower(?))>0 or strpos(lower(username),lower(?))>0)";
+        return Map.of(
+            "items",db.queryForList("select id,username,full_name as \"fullName\""+filter+" order by full_name asc, id limit ? offset ?",q,q,size,(long)page*size),
+            "page",page,"size",size,"total",db.queryForObject("select count(*)"+filter,Long.class,q,q));
+    }
     @Transactional public Map<String,Object> create(Sessions.Actor actor,Api.NewAccount input){
         if(!"EMPLOYEE".equals(input.role()) && !("ADMIN".equals(actor.role()) && "DIRECTOR".equals(input.role()))) throw Fault.denied();
         UUID id=UUID.randomUUID();
@@ -90,6 +99,18 @@ class Accounts implements ApplicationRunner {
         if(rows!=1) throw Fault.conflict();
         db.update("update auth_session set revoked_at=now() where account_id=? and revoked_at is null",id);
         sessions.audit(actor.accountId(),id,"RESET_PASSWORD");
+    }
+    @Transactional public Sessions.Grant changeOwnPassword(Sessions.Actor actor,Api.ChangePassword input){
+        var rows=db.queryForList("select password_hash,version from account where id=? for update",actor.accountId());
+        if(rows.isEmpty()) throw new Fault(404,"NOT_FOUND","Không tìm thấy tài khoản.");
+        var current=rows.getFirst();
+        if(!sessions.matchesPassword(input.currentPassword(),(String)current.get("password_hash")))
+            throw new Fault(422,"INVALID_INPUT","Mật khẩu hiện tại không đúng.");
+        int updated=db.update("update account set password_hash=?,auth_version=auth_version+1,version=version+1,updated_at=now() where id=? and version=?",hash(input.newPassword()),actor.accountId(),input.version());
+        if(updated!=1) throw Fault.conflict();
+        db.update("update auth_session set revoked_at=now() where account_id=? and revoked_at is null",actor.accountId());
+        sessions.audit(actor.accountId(),actor.accountId(),"CHANGE_PASSWORD");
+        return sessions.renewSession(actor.accountId());
     }
     @Transactional public Map<String,Object> status(Sessions.Actor actor,UUID id,Api.Status input,String requestId){
         if(input.active() || id.equals(actor.accountId())) throw Fault.denied();

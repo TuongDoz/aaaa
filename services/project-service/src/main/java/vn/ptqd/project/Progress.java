@@ -195,9 +195,28 @@ class Progress {
                 WHERE project_id=? AND joined_at<=? AND (ended_at IS NULL OR ended_at>?) ORDER BY joined_at,id
                 """,p.get("projectId"),cutoff,cutoff));
             p.put("progress",aggregate(data));
+            p.put("citizenCount",data.isEmpty()?0L:((Number)data.getFirst().get("total")).longValue());
+            p.put("totalAreaM2",store.db.queryForObject(AT_CUTOFF+"""
+                SELECT coalesce(sum(z.area_m2),0) FROM population a JOIN parcel z ON z.project_citizen_id=a.project_citizen_id WHERE a.project_id=?
+                """,BigDecimal.class,cutoff,p.get("projectId")));
             p.put("overdue",data.stream().filter(x->Boolean.TRUE.equals(x.get("overdue"))).map(x->x.get("stepNo")).toList());
             p.put("unfinished",data.stream().filter(x->!Objects.equals(x.get("green"),x.get("total"))).map(x->Map.of("stepNo",x.get("stepNo"),"remaining",((Number)x.get("total")).longValue()-((Number)x.get("green")).longValue())).toList());
         }
         return Map.of("asOf",cutoff,"periodStart",periodStart,"periodEnd",periodEnd,"formulaVersion",formula,"projects",projects);
+    }
+    @GetMapping("/internal/v1/schedules/decisions")
+    Map<String,Object> scheduleDecisions(@RequestParam UUID employeeId) {
+        Actor.current().requireRole("DRS");
+        var items=store.db.queryForList("""
+            SELECT sc.id AS "scheduleId",sc.project_id AS "projectId",p.name AS "projectName",p.identity_key AS "projectCode",
+                   sc.revision,sc.version,sc.status,sc.rejection_reason AS "rejectionReason",
+                   to_char(coalesce(sc.rejected_at,sc.approved_at) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "decidedAt"
+            FROM schedule sc JOIN project p ON p.id=sc.project_id
+            WHERE (sc.created_by=? OR p.created_by=?)
+              AND sc.status IN ('APPROVED','REJECTED')
+              AND coalesce(sc.rejected_at,sc.approved_at) IS NOT NULL
+            ORDER BY coalesce(sc.rejected_at,sc.approved_at) DESC,sc.id
+            """,employeeId,employeeId);
+        return Map.of("items",items);
     }
 }

@@ -13,13 +13,15 @@ class ReportsController {
     @GetMapping("/notifications")
     Object notices(@RequestHeader(value="Authorization",required=false) String bearer,@RequestParam(defaultValue="false") boolean unread,
             @RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="50") int size){
-        return reports.page(user(bearer),true,unread,page,size,null,null);
+        var actor=reports.anyUser(bearer);
+        if("EMPLOYEE".equals(actor.role())) reports.syncScheduleDecisions(actor.id());
+        return reports.page(actor.id(),true,unread,page,size,null,null);
     }
     record Mark(boolean read){}
     @PatchMapping("/notifications/{id}/read")
     Object read(@RequestHeader(value="Authorization",required=false) String bearer,@PathVariable UUID id,@RequestBody Mark body){
-        UUID user=user(bearer);
-        if(!body.read)throw Remote.error(400,"Giá trị read phải là true"); return reports.read(user,id);
+        var actor=reports.anyUser(bearer);
+        if(!body.read)throw Remote.error(400,"Giá trị read phải là true"); return reports.read(actor.id(),id);
     }
     @GetMapping("/reports/weekly")
     Object reports(@RequestHeader(value="Authorization",required=false) String bearer,@RequestParam(defaultValue="0") int page,

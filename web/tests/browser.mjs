@@ -129,11 +129,10 @@ try {
     ])),
   });
   await button('Tải lên và trích xuất').click();
-  await button('Kiểm tra và sửa').click();
+  await button('Sửa').click();
   const draft = page.getByRole('dialog', { name: 'Hồ sơ thử trình duyệt' });
-  await draft.getByRole('region', { name: 'Dữ liệu gốc và vị trí nguồn' }).waitFor();
-  await draft.getByLabel('Diện tích (m²)', { exact: true }).fill('43');
-  await button('Lưu chỉnh sửa', draft).click();
+  await draft.getByLabel('Diện tích dự kiến thu hồi', { exact: true }).fill('43');
+  await button('Lưu', draft).click();
   await page.getByRole('checkbox', { name: 'Chọn Hồ sơ thử trình duyệt' }).check();
   await button('Xác nhận 1 dòng đã chọn').click();
   await page.locator('.badge').filter({ hasText: /^Đã xác nhận$/ }).first().waitFor();
@@ -164,12 +163,8 @@ try {
   await button('Mở dự án').click();
   await page.getByRole('button', { name: /^Bước 01/ }).click();
   const citizens = page.getByRole('region', { name: 'Người dân và thửa đất' });
-  await button('Chi tiết', citizens).click();
-  const result = page.getByRole('dialog', { name: 'Hồ sơ thử trình duyệt' });
-  await result.getByRole('cell', { name: '43', exact: true }).waitFor();
-  await result.getByLabel('Kết quả').selectOption('GREEN');
-  await button('Lưu kết quả', result).click();
-  await citizens.getByText('Thành công', { exact: true }).waitFor();
+  await button('Đồng ý', citizens).click();
+  await citizens.getByText('Đồng ý', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log('PASS React browser: three roles, keyboard and history navigation, reports, responsive view, project, schedule approval, Office review and result update');
 } finally {

@@ -83,7 +83,11 @@ class Statistics {
             row.put("successLeaders",leaders.stream().filter(r->((Number)r.get("successRank")).longValue()==1 && ((Number)r.get("completed")).longValue()>0).toList());
             row.put("rateLeaders",leaders.stream().filter(r->((Number)r.get("rateRank")).longValue()==1 && r.get("rate")!=null).toList());
             row.put("counts",Map.of("green",row.get("successfulStepResults"),"population",row.get("population"),
-                "completedCitizens",leaders.stream().mapToLong(r->((Number)r.get("completed")).longValue()).sum()));
+                "completedCitizens",leaders.stream().mapToLong(r->((Number)r.get("completed")).longValue()).sum(),
+                "totalAreaM2",store.db.queryForObject("""
+                    SELECT coalesce(sum(z.area_m2),0) FROM assignment a JOIN project_citizen pc ON pc.id=a.project_citizen_id
+                    JOIN parcel z ON z.project_citizen_id=pc.id WHERE pc.project_id=? AND a.ended_at IS NULL
+                    """,java.math.BigDecimal.class,row.get("projectId"))));
         }
         return meta(data);
     }

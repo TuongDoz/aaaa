@@ -7,13 +7,41 @@ import { Icon } from '../components/icons.jsx';
 const formulaLabels = { MEAN_12: 'Trung bình 12 bước', COMPLETED_STEPS: 'Tỷ lệ số bước hoàn thành' };
 const stepLabel = number => 'Bước ' + String(number).padStart(2, '0');
 
-export function Notices() {
+export function Notices({ user, navigate }) {
+  const director = user?.role === 'DIRECTOR';
   const [revision, reload] = useReducer(value => value + 1, 0);
   const [report, setReport] = useState(null);
+  const [rejectedNotice, setRejectedNotice] = useState(null);
+  const [acknowledging, setAcknowledging] = useState(false);
   const [unread, setUnread] = useState(false);
   const detail = useDetail(report && '/reports/weekly/' + report);
+
+  async function markRead(item) {
+    if (item.readAt) return;
+    await api('/notifications/' + item.id + '/read', { method: 'PATCH', body: { read: true } }).catch(() => {});
+    window.dispatchEvent(new Event('ptqd:notifications-changed'));
+  }
+
+  async function openApprovedSchedule(item) {
+    await markRead(item);
+    navigate?.('projects', { projectId: item.payload.projectId, tab: 'schedule' });
+  }
+
+  async function acknowledgeRejected() {
+    if (!rejectedNotice || acknowledging) return;
+    setAcknowledging(true);
+    try {
+      await markRead(rejectedNotice);
+      setRejectedNotice(null);
+      reload();
+    } finally {
+      setAcknowledging(false);
+    }
+  }
+
   return <>
-    <Title title="Thông báo và báo cáo" description="Theo dõi cảnh báo tiến độ và tra cứu các kỳ báo cáo đã chốt." />
+    <Title title={director ? 'Thông báo và báo cáo' : 'Thông báo'}
+      description={director ? 'Theo dõi cảnh báo tiến độ và tra cứu các kỳ báo cáo đã chốt.' : 'Thông báo kết quả phê duyệt hoặc từ chối lịch trình chung của dự án.'} />
     <div className="page-stack">
       <Box title="Thông báo nội bộ" icon="bell" actions={<label className="check-control">
         <input type="checkbox" checked={unread} onChange={event => setUnread(event.target.checked)} /> Chỉ hiện mục chưa đọc
@@ -21,34 +49,72 @@ export function Notices() {
         <List path={'/notifications' + params({ unread })} refresh={revision} empty={unread ? 'Bạn đã đọc hết thông báo.' : 'Chưa có thông báo nào.'}>
           {items => <div className="notice-list">{items.map(item => {
             const weekly = item.type === 'WEEKLY';
-            return <article key={item.id} className="notice-row" data-unread={!item.readAt}>
-              <span className="section-icon"><Icon name={weekly ? 'file' : 'alert'} size={18} /></span>
-              <div><h3>{weekly ? 'Báo cáo tuần ' + item.payload.periodKey : 'Cảnh báo quá hạn'}</h3>
-                {weekly ? <button type="button" className="text-button" onClick={() => setReport(item.payload.reportId)}>Xem báo cáo</button> :
-                  <p>{item.payload.projectName || item.payload.projectId} · {stepLabel(item.payload.stepNo)} · {item.payload.green}/{item.payload.total} hồ sơ hoàn thành</p>}
+            const approved = item.type === 'SCHEDULE_APPROVED';
+            const rejected = item.type === 'SCHEDULE_REJECTED';
+            const handleSelect = approved ? () => openApprovedSchedule(item) : rejected ? () => setRejectedNotice(item) : undefined;
+            const icon = weekly ? 'file' : approved ? 'check' : 'alert';
+            return <article key={item.id} className={'notice-row' + (handleSelect ? ' notice-row--clickable' : '')} data-unread={!item.readAt}
+              onClick={handleSelect ? event => { if (!event.target.closest('button,form,a')) handleSelect(); } : undefined}>
+              <span className="section-icon"><Icon name={icon} size={18} /></span>
+              <div>
+                <h3>{weekly ? 'Báo cáo tuần ' + item.payload.periodKey
+                  : approved ? 'Thông báo lịch trình của bạn đã được phê duyệt'
+                  : rejected ? 'Lịch trình của bạn đã bị từ chối'
+                  : 'Cảnh báo quá hạn'}</h3>
+                {weekly ? <button type="button" className="text-button" onClick={() => setReport(item.payload.reportId)}>Xem báo cáo</button>
+                  : (approved || rejected) ? <>
+                    <p>{item.payload.projectName || item.payload.projectId}{item.payload.projectCode ? ' (Mã dự án: ' + item.payload.projectCode + ')' : ''} · Phiên bản {item.payload.revision ?? '—'}</p>
+                    <button type="button" className="text-button row-link" onClick={handleSelect}>
+                      {approved ? <>Chuyển đến trang lịch trình <Icon name="arrow" size={16} /></> : <>Xem lý do bị từ chối <Icon name="chevron" size={16} /></>}
+                    </button>
+                  </>
+                  : <p>{item.payload.projectName || item.payload.projectId} · {stepLabel(item.payload.stepNo)} · {item.payload.green}/{item.payload.total} hồ sơ hoàn thành</p>}
                 <div className="inline"><small>{dateTime(item.createdAt)}</small><Badge tone={item.readAt ? 'neutral' : 'info'}>{item.readAt ? 'Đã đọc' : 'Chưa đọc'}</Badge></div>
               </div>
               {!item.readAt && <ActionForm label="Đánh dấu đã đọc" variant="secondary" run={async () => {
-                await api('/notifications/' + item.id + '/read', { method: 'PATCH', body: { read: true } }); reload(); return false;
+                await api('/notifications/' + item.id + '/read', { method: 'PATCH', body: { read: true } });
+                window.dispatchEvent(new Event('ptqd:notifications-changed'));
+                reload();
+                return false;
               }} />}
             </article>;
           })}</div>}
         </List>
       </Box>
-      <Box title="Lịch sử báo cáo tuần" icon="file">
+      {director && <Box title="Lịch sử báo cáo tuần" icon="file">
         <List path="/reports/weekly" empty="Chưa có báo cáo tuần trong phạm vi của bạn.">
           {items => <Table label="Lịch sử báo cáo tuần" head={['Kỳ báo cáo', 'Thời điểm chốt', '']} rows={items.map(item => [
             item.id, <strong>{item.periodKey}</strong>, dateTime(item.cutoffAt),
             <button type="button" className="text-button" onClick={() => setReport(item.id)}>Mở báo cáo <Icon name="arrow" size={16} /></button>,
           ])} />}
         </List>
-      </Box>
+      </Box>}
     </div>
+    {rejectedNotice && <Dialog title="Lý do bị từ chối" onClose={() => setRejectedNotice(null)}>
+      <div className="detail-edit-form">
+        <p className="detail-block">
+          <strong>{rejectedNotice.payload?.projectName || rejectedNotice.payload?.projectId}</strong>
+          {rejectedNotice.payload?.projectCode && <> · Mã dự án: {rejectedNotice.payload.projectCode}</>}
+          {' · Phiên bản '}{rejectedNotice.payload?.revision ?? '—'}
+        </p>
+        <div className="feedback error" role="status">
+          <Icon name="alert" size={18} />
+          <span>{rejectedNotice.payload?.rejectionReason || 'Không có lý do chi tiết.'}</span>
+        </div>
+        <div className="inline">
+          <button type="button" className="primary" onClick={acknowledgeRejected} disabled={acknowledging}>
+            <Icon name="check" size={18} />Đã hiểu
+          </button>
+        </div>
+      </div>
+    </Dialog>}
     {report && <Dialog title={detail.data ? 'Báo cáo tuần · ' + detail.data.periodKey : 'Báo cáo tuần'} className="wide-dialog" onClose={() => setReport(null)}>
       {detail.error ? <Feedback>{detail.error.message}</Feedback> : !detail.data ? <Loading /> : <Report detail={detail.data} />}
     </Dialog>}
   </>;
 }
+
+const areaFormat = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 });
 
 function Report({ detail }) {
   const projects = detail.snapshot?.projects ?? [];
@@ -56,7 +122,11 @@ function Report({ detail }) {
     <p className="detail-block">Chốt lúc <strong>{dateTime(detail.cutoffAt)}</strong> · {formulaLabels[detail.formulaVersion] ?? detail.formulaVersion}</p>
     {projects.length ? projects.map(project => <Box key={project.projectId} title={project.name || project.projectId}
       actions={<Meter value={project.progress} label="Tiến độ dự án trong kỳ" />}>
-      <p className="muted">{project.members?.length ?? 0} thành viên trong kỳ</p>
+      <p className="muted">{[
+        (project.members?.length ?? 0) + ' thành viên',
+        project.citizenCount != null && (project.citizenCount + ' hộ dân'),
+        project.totalAreaM2 != null && (areaFormat.format(project.totalAreaM2) + ' m² thu hồi'),
+      ].filter(Boolean).join(' · ')}</p>
       <Table label="Kết quả các bước trong kỳ" head={['Bước', 'Thành công', 'Tổng số', 'Tiến độ', 'Hạn']}
         rows={(project.steps ?? []).map(step => [step.stepNo, stepLabel(step.stepNo), step.green, step.total, amount(step.percent),
           step.overdue ? <Badge tone="warning">Quá hạn</Badge> : dateTime(step.end)])} />
@@ -93,8 +163,11 @@ export function Statistics() {
                   <button type="button" className="text-button" onClick={() => setHistory({ name: names[item.employeeId], projects: item.history ?? [] })}>
                     Xem lịch sử <Icon name="arrow" size={16} /></button>,
                 ])} /> :
-              <Table label="Thống kê theo dự án" head={['Dự án', 'Tiến độ', 'Hoàn thành 12 bước', 'Dẫn đầu số người', 'Dẫn đầu tỷ lệ']}
-                rows={items.map(item => [item.projectId, <strong>{item.name || item.projectId}</strong>, <Meter value={item.progress} />,
+              <Table label="Thống kê theo dự án" head={['Dự án', 'Số hộ', 'Diện tích (m²)', 'Tiến độ', 'Hoàn thành 12 bước', 'Dẫn đầu số người', 'Dẫn đầu tỷ lệ']}
+                rows={items.map(item => [item.projectId, <strong>{item.name || item.projectId}</strong>,
+                  item.counts?.population ?? 0,
+                  item.counts?.totalAreaM2 != null ? areaFormat.format(item.counts.totalAreaM2) : '—',
+                  <Meter value={item.progress} />,
                   item.counts?.completedCitizens, (item.successLeaders ?? []).map(person => names[person.employeeId] || person.employeeId).join(', ') || '—',
                   (item.rateLeaders ?? []).map(person => (names[person.employeeId] || person.employeeId) + ' · ' + amount(person.rate)).join(', ') || '—',
                 ])} />}

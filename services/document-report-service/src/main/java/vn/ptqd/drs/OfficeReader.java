@@ -19,11 +19,13 @@ import static vn.ptqd.drs.Remote.error;
 class OfficeReader implements DocumentExtractor {
     private static final int MAX_ROWS=5000, MAX_COLUMNS=64;
     private static final String HYPERLINK_RELATIONSHIP = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
-    private static final Pattern PARCEL_AND_SHEET = Pattern.compile("(?iu)^\\s*thửa\\s+(\\d+)\\s*,?\\s*tờ\\s+bản\\s+đồ\\s+(\\d+)\\s*$");
-    private static final Pattern AREA = Pattern.compile("(?iu)^\\s*(\\d+(?:[,.]\\d+)?)\\s*m[²2]\\s*$");
+    private static final Pattern PARCEL_AND_SHEET = Pattern.compile("(?iu)^\\s*thửa\\s+(.+?)\\s*,\\s*tờ(?:\\s+bản\\s+đồ)?\\s+(\\S+)\\s*$");
+    private static final Pattern AREA = Pattern.compile("(?iu)^\\s*(\\d+(?:\\.\\d{3})*(?:,\\d+)?|\\d+(?:\\.\\d+)?)(?:\\s*m[²2])?(?:\\s*\\(.*\\))?\\s*$");
+    private static final Pattern TDP_SUFFIX = Pattern.compile("(?iu)\\((TDP\\s+[^)]+)\\)\\s*$");
     private static final Map<String,String> HEADERS=Map.ofEntries(
         Map.entry("identitykey","identityKey"),Map.entry("mã định danh nội bộ","identityKey"),
-        Map.entry("mã người dân","identityKey"),Map.entry("fullname","fullName"),Map.entry("họ tên","fullName"),
+        Map.entry("mã người dân","identityKey"),Map.entry("mã hồ sơ","identityKey"),
+        Map.entry("fullname","fullName"),Map.entry("họ tên","fullName"),
         Map.entry("họ và tên","fullName"),Map.entry("họ tên chủ sử dụng đất","fullName"),Map.entry("address","address"),Map.entry("địa chỉ","address"),
         Map.entry("parcelno","parcelNo"),Map.entry("số thửa","parcelNo"),Map.entry("số thửa đất","parcelNo"),
         Map.entry("mapsheet","mapSheet"),Map.entry("số tờ bản đồ","mapSheet"),Map.entry("số tờ","mapSheet"),
@@ -31,6 +33,9 @@ class OfficeReader implements DocumentExtractor {
         Map.entry("diện tích (m²)","areaM2"),Map.entry("diện tích (m2)","areaM2"),Map.entry("diện tích dự kiến thu hồi","areaM2"),Map.entry("landuse","landUse"),
         Map.entry("mục đích sử dụng","landUse"),Map.entry("crops","crops"),Map.entry("hoa màu","crops"),
         Map.entry("characteristics","characteristics"),Map.entry("đặc điểm","characteristics"),
+        Map.entry("văn bản / nguồn công khai","characteristics"),Map.entry("nguồn công khai","characteristics"),Map.entry("văn bản","characteristics"),
+        Map.entry("dự án thực hiện","projectName"),Map.entry("projectname","projectName"),
+        Map.entry("trạng thái xử lý","processingStatus"),Map.entry("trạng thái","processingStatus"),Map.entry("processingstatus","processingStatus"),
         Map.entry("assignedemployee","assignedEmployee"),Map.entry("assignee","assignedEmployee"),
         Map.entry("nhân viên phụ trách","assignedEmployee"),Map.entry("người phụ trách","assignedEmployee"),
         Map.entry("phụ trách","assignedEmployee"));
@@ -130,18 +135,26 @@ class OfficeReader implements DocumentExtractor {
                 String value=values.get(i).strip();
                 if("areaM2".equals(field)) {
                     var area=AREA.matcher(value);
-                    if(area.matches()) value=area.group(1).replace(',','.');
-                    else continue;
+                    if(!area.matches()) continue;
+                    String num=area.group(1);
+                    value=num.contains(",")?num.replace(".","").replace(',','.'):num.matches("\\d{1,3}(\\.\\d{3})+")?num.replace(".",""):num;
                 }
                 draft.put(field,value);src.put(field,loc.get(i));
             } else if("số thửa / tờ bản đồ".equals(Normalizer.normalize(h,Normalizer.Form.NFC).toLowerCase(Locale.ROOT))) {
                 var parcel=PARCEL_AND_SHEET.matcher(values.get(i));
                 if(parcel.matches()) {
-                    draft.put("parcelNo",parcel.group(1));
-                    draft.put("mapSheet",parcel.group(2));
+                    draft.put("parcelNo",parcel.group(1).strip());
+                    draft.put("mapSheet",parcel.group(2).strip());
                     src.put("parcelNo",loc.get(i));
                     src.put("mapSheet",loc.get(i));
                 }
+            }
+        }
+        if(!draft.containsKey("address") && draft.containsKey("fullName")) {
+            var m=TDP_SUFFIX.matcher(draft.get("fullName"));
+            if(m.find()) {
+                draft.put("address",m.group(1).strip());
+                src.put("address",src.get("fullName"));
             }
         }
         rows.add(new Draft(src,raw,draft));

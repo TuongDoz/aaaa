@@ -15,6 +15,7 @@ class ImportController {
     record Edit(JsonNode draftData,long revision){}
     record Revision(long revision){}
     record Confirm(long revision,List<UUID> confirmedRowIds){}
+    record Merge(long revision,List<UUID> rowIds){}
     @GetMapping("/projects/{p}/imports")
     Object list(@RequestHeader(value="Authorization",required=false) String bearer,@PathVariable UUID p,
                 @RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="20") int size){
@@ -42,4 +43,6 @@ class ImportController {
     Object validate(@RequestHeader(value="Authorization",required=false) String bearer,@PathVariable UUID id,@RequestBody Revision r){return imports.validate(bearer,id,r.revision);}
     @PostMapping("/imports/{id}/confirm") @ResponseStatus(HttpStatus.ACCEPTED)
     Object confirm(@RequestHeader(value="Authorization",required=false) String bearer,@PathVariable UUID id,@RequestHeader("Idempotency-Key") String k,@RequestBody Confirm c){return imports.confirm(bearer,id,c.revision,c.confirmedRowIds,k);}
+    @PostMapping("/imports/{id}/merge")
+    Object merge(@RequestHeader(value="Authorization",required=false) String bearer,@PathVariable UUID id,@RequestBody Merge m){return imports.merge(bearer,id,m.revision,m.rowIds);}
 }

@@ -13,10 +13,12 @@ import org.springframework.beans.factory.annotation.Value;
 @Transactional
 class Projects {
     private final ProjectStore s;
-    private final String identity,join;
-    Projects(ProjectStore s,@Value("${ptqd.identity}") String identity,@Value("${ptqd.join}") String join) {this.s=s;this.identity=identity;this.join=join;}
+    private final IdentityClient identity;
+    private final String identityPolicy,join;
+    Projects(ProjectStore s,IdentityClient identity,@Value("${ptqd.identity}") String identityPolicy,@Value("${ptqd.join}") String join) {this.s=s;this.identity=identity;this.identityPolicy=identityPolicy;this.join=join;}
     record Create(@NotBlank String name,String documentRef,String identityKey,@PositiveOrZero Integer assignedTarget) {}
     record Join(@NotBlank String confirmationRef,@PositiveOrZero Integer assignedTarget) {}
+    record Share(@NotNull UUID employeeId,@PositiveOrZero Integer assignedTarget) {}
     @GetMapping("/candidates")
     Map<String,Object> candidates(@RequestParam(defaultValue="") String documentRef,@RequestParam(defaultValue="") String name,
             @RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="20") int size) {
@@ -36,7 +38,7 @@ class Projects {
     @PostMapping
     ResponseEntity<?> create(@Valid @RequestBody Create r,@RequestHeader("Idempotency-Key") String key) {
         Actor a=Actor.current(); a.requireRole("EMPLOYEE");
-        ApiFailure.require("PROJECT_CODE".equals(identity),422,"PENDING_Q02");
+        ApiFailure.require("PROJECT_CODE".equals(identityPolicy),422,"PENDING_Q02");
         ApiFailure.require(!key.isBlank() && key.length()<=200,400,"INVALID_KEY");
         s.writable(a.id()); s.lockKey(a.id()+":"+key);
         String hash=s.hash(r);
@@ -95,9 +97,41 @@ class Projects {
             ORDER BY p.created_at DESC,p.id
             """,page,size,e,history);
     }
+    @PostMapping("/{p}/memberships")
+    ResponseEntity<?> share(@PathVariable UUID p,@Valid @RequestBody Share r,@RequestAttribute String requestId) {
+        Actor a=Actor.current();
+        if("DIRECTOR".equals(a.role())) {
+            s.one("SELECT id FROM project WHERE id=? FOR UPDATE",p);
+        } else {
+            a.requireRole("EMPLOYEE");
+            s.writable(a.id());
+            s.member(p,a.id(),false);
+            var proj=s.one("SELECT created_by FROM project WHERE id=? FOR UPDATE",p);
+            ApiFailure.require(a.id().equals(proj.get("created_by")),403,"CREATOR_REQUIRED");
+        }
+        identity.employee(r.employeeId(),requestId);
+        var existing=s.db.queryForList("SELECT id,ended_at FROM membership WHERE project_id=? AND employee_id=?",p,r.employeeId());
+        boolean newMember=existing.isEmpty();
+        UUID m;
+        if(newMember) {
+            m=UUID.randomUUID();
+            s.db.update("INSERT INTO membership(id,project_id,employee_id,assigned_target) VALUES(?,?,?,?)",m,p,r.employeeId(),r.assignedTarget());
+            s.audit(p,a.id(),"SHARED","membership",m);
+        } else {
+            var row=existing.getFirst();
+            ApiFailure.require(row.get("ended_at")==null,409,"MEMBERSHIP_ENDED");
+            m=(UUID)row.get("id");
+        }
+        return ResponseEntity.status(newMember?201:200).body(Map.of("membershipId",m,"employeeId",r.employeeId(),"projectId",p,"alreadyMember",!newMember));
+    }
     @GetMapping("/{p}/memberships")
     Map<String,Object> members(@PathVariable UUID p,@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="20") int size) {
-        Actor.current().requireRole("DIRECTOR");
+        Actor a=Actor.current();
+        if(!"DIRECTOR".equals(a.role())) {
+            a.requireRole("EMPLOYEE");
+            var proj=s.one("SELECT created_by FROM project WHERE id=?",p);
+            ApiFailure.require(a.id().equals(proj.get("created_by")),403,"CREATOR_REQUIRED");
+        }
         return s.page("SELECT id,employee_id AS \"employeeId\",joined_at AS \"joinedAt\",confirmed_at AS \"confirmedAt\" FROM membership WHERE project_id=? AND ended_at IS NULL ORDER BY joined_at,id",page,size,p);
     }
     @PostMapping("/{p}/memberships/{m}/confirm")

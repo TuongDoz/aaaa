@@ -1,6 +1,7 @@
 import React, { useReducer, useState } from 'react';
-import { api, params } from '../api/client.js';
-import { ActionForm, Badge, Box, Dialog, Feedback, Field, List, SearchField, Table, Title, roles, useDebounced } from '../components/ui.jsx';
+import { api, params, setSession } from '../api/client.js';
+import { ActionForm, Badge, Box, Dialog, Feedback, Field, List, Loading, SearchField, Table, Title, roles,
+  useDebounced, useDetail } from '../components/ui.jsx';
 import { Icon } from '../components/icons.jsx';
 
 export default function Accounts({ user }) {
@@ -134,4 +135,64 @@ function AccountDialog({ account, user, close, completed }) {
       </div> : <button type="button" className="danger-button" onClick={() => setDeactivating(true)}>Vô hiệu hóa tài khoản</button>}
     </div>}
   </Dialog>;
+}
+
+export function Profile() {
+  const [revision, reload] = useReducer(value => value + 1, 0);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [touched, setTouched] = useState(false);
+  const { data, error } = useDetail('/accounts/me', revision);
+  if (error) return <Feedback retry={reload}>{error.message}</Feedback>;
+  if (!data) return <Loading>Đang tải hồ sơ cá nhân…</Loading>;
+  const passwordError = validatePassword(newPassword);
+  const showError = (touched || newPassword.length > 0) ? passwordError : '';
+  const confirmError = confirmPassword.length > 0 && confirmPassword !== newPassword ? 'Mật khẩu nhập lại chưa khớp.' : '';
+  return <>
+    <Title title="Hồ sơ cá nhân" description="Xem, cập nhật thông tin liên hệ và tự đổi mật khẩu đăng nhập của bạn." />
+    <div className="page-stack">
+      <Box title="Thông tin tài khoản" icon="users" actions={<div className="inline">
+        <Badge tone="info">{roles[data.role] ?? data.role}</Badge>
+        <Badge tone={data.active ? 'success' : 'neutral'}>{data.active ? 'Hoạt động' : 'Vô hiệu hóa'}</Badge>
+      </div>}>
+        <ActionForm key={data.version} label="Lưu hồ sơ" icon="check" run={async body => {
+          await api('/accounts/me', { method: 'PATCH', body: { ...body, version: data.version } });
+          reload();
+          return 'Đã cập nhật hồ sơ cá nhân.';
+        }}>
+          <Field label="Tên đăng nhập" name="username" value={data.username} readOnly disabled />
+          <Field label="Họ tên" name="fullName" defaultValue={data.fullName} required />
+          <div className="grid">
+            <Field label="Email" type="email" name="email" autoComplete="email" defaultValue={data.email ?? ''} />
+            <Field label="Điện thoại" type="tel" name="phone" autoComplete="tel" defaultValue={data.phone ?? ''} />
+          </div>
+        </ActionForm>
+      </Box>
+      <Box title="Đổi mật khẩu" icon="shield">
+        <ActionForm reset label="Đổi mật khẩu" variant="secondary" icon="check" run={async body => {
+          if (passwordError) { setTouched(true); return false; }
+          if (body.newPassword !== body.confirmPassword) {
+            throw new Error('Mật khẩu nhập lại chưa khớp.');
+          }
+          const grant = await api('/accounts/me/password', {
+            method: 'POST',
+            body: { currentPassword: body.currentPassword, newPassword: body.newPassword, version: data.version },
+          });
+          setSession(grant);
+          setNewPassword('');
+          setConfirmPassword('');
+          setTouched(false);
+          reload();
+          return 'Đã đổi mật khẩu thành công.';
+        }}>
+          <Field label="Mật khẩu hiện tại" name="currentPassword" type="password" autoComplete="current-password" required />
+          <Field label="Mật khẩu mới" name="newPassword" type="password" autoComplete="new-password"
+            value={newPassword} onChange={event => setNewPassword(event.target.value)} onBlur={() => setTouched(true)}
+            error={showError} required hint="Tối thiểu 8 ký tự, gồm ít nhất 1 chữ cái viết hoa và 1 ký tự đặc biệt." />
+          <Field label="Nhập lại mật khẩu mới" name="confirmPassword" type="password" autoComplete="new-password"
+            value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} error={confirmError} required />
+        </ActionForm>
+      </Box>
+    </div>
+  </>;
 }

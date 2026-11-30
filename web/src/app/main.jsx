@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, current, setSession, subscribe } from '../api/client.js';
 import { ActionForm, Dialog, Field, Loading, roles } from '../components/ui.jsx';
@@ -6,16 +6,17 @@ import { Icon } from '../components/icons.jsx';
 import './app.css';
 
 const Accounts = lazy(() => import('../features/accounts.jsx'));
+const Profile = lazy(() => import('../features/accounts.jsx').then(module => ({ default: module.Profile })));
 const Projects = lazy(() => import('../features/projects.jsx'));
 const Schedules = lazy(() => import('../features/schedules.jsx'));
 const Statistics = lazy(() => import('../features/reporting.jsx').then(module => ({ default: module.Statistics })));
 const Notices = lazy(() => import('../features/reporting.jsx').then(module => ({ default: module.Notices })));
 const navigation = {
   DIRECTOR: [['projects', 'Theo dõi nhân viên', 'users'], ['statistics', 'Thống kê', 'chart'], ['schedules', 'Lịch chờ duyệt', 'calendar'], ['notices', 'Thông báo và báo cáo', 'bell'], ['accounts', 'Tài khoản', 'shield']],
-  EMPLOYEE: [['projects', 'Dự án của tôi', 'folder']],
+  EMPLOYEE: [['projects', 'Dự án của tôi', 'folder'], ['notices', 'Thông báo', 'bell'], ['profile', 'Hồ sơ cá nhân', 'users']],
   ADMIN: [['accounts', 'Quản lý tài khoản', 'shield']],
 };
-const pages = { accounts: Accounts, projects: Projects, statistics: Statistics, schedules: Schedules, notices: Notices };
+const pages = { accounts: Accounts, profile: Profile, projects: Projects, statistics: Statistics, schedules: Schedules, notices: Notices };
 const currentTime = new Intl.DateTimeFormat('vi-VN', {
   dateStyle: 'long', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh',
 });
@@ -58,29 +59,52 @@ function Login({ reason }) {
   </main>;
 }
 
-function NavLinks({ items, page, onNavigate }) {
+function NavLinks({ items, page, unreadCount = 0, onNavigate }) {
   return <nav aria-label="Điều hướng chính">
-    {items.map(([key, label, icon]) => <a key={key} href={'#' + key} aria-current={page === key ? 'page' : undefined}
-      onClick={() => onNavigate(key)}><Icon name={icon} /><span>{label}</span><Icon name="chevron" size={15} /></a>)}
+    {items.map(([key, label, icon]) => {
+      const badge = key === 'notices' && unreadCount > 0 ? unreadCount : 0;
+      return <a key={key} href={'#' + key} aria-current={page === key ? 'page' : undefined}
+        onClick={() => onNavigate(key)}>
+        <Icon name={icon} /><span>{label}</span>
+        {badge > 0 && <span className="nav-badge" aria-label={badge + ' thông báo chưa đọc'}>{badge > 99 ? '99+' : badge}</span>}
+        <Icon name="chevron" size={15} />
+      </a>;
+    })}
   </nav>;
 }
 
 function Workspace({ user, rememberLogout }) {
   const [now, setNow] = useState(() => new Date());
+  const [unreadCount, setUnreadCount] = useState(0);
+  const hasNotices = user.role === 'EMPLOYEE' || user.role === 'DIRECTOR';
+  const refreshUnread = useCallback(() => {
+    if (!hasNotices) return;
+    api('/notifications?unread=true&size=1')
+      .then(res => setUnreadCount(res?.total ?? 0))
+      .catch(() => {});
+  }, [hasNotices]);
   useEffect(() => {
-    const updateTime = () => setNow(new Date());
+    const updateTime = () => {
+      setNow(new Date());
+      refreshUnread();
+    };
+    refreshUnread();
     const timer = window.setInterval(updateTime, 30_000);
     document.addEventListener('visibilitychange', updateTime);
     window.addEventListener('focus', updateTime);
+    window.addEventListener('ptqd:notifications-changed', refreshUnread);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', updateTime);
       window.removeEventListener('focus', updateTime);
+      window.removeEventListener('ptqd:notifications-changed', refreshUnread);
     };
-  }, []);
+  }, [refreshUnread]);
   const items = navigation[user.role];
-  const validPage = () => items.find(([id]) => location.hash === '#' + id)?.[0] ?? items[0][0];
+  const hashBase = () => location.hash.split(/[/?]/, 1)[0];
+  const validPage = () => items.find(([id]) => hashBase() === '#' + id)?.[0] ?? items[0][0];
   const [page, setPage] = useState(validPage);
+  const [routeTarget, setRouteTarget] = useState(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const main = useRef(null);
@@ -89,12 +113,17 @@ function Workspace({ user, rememberLogout }) {
   const Page = pages[page];
 
   useEffect(() => {
+    refreshUnread();
+  }, [page, refreshUnread]);
+
+  useEffect(() => {
     const handle = () => setPage(validPage());
     window.addEventListener('hashchange', handle);
     return () => window.removeEventListener('hashchange', handle);
   }, [items]);
 
-  function navigate(key) {
+  function navigate(key, target = null) {
+    setRouteTarget(target);
     setPage(key);
     setMobileOpen(false);
     requestAnimationFrame(() => main.current?.focus());
@@ -116,7 +145,7 @@ function Workspace({ user, rememberLogout }) {
     <aside className="sidebar">
       <a className="brand-home" href={'#' + items[0][0]} onClick={() => navigate(items[0][0])}><Logo dark /></a>
       <p className="nav-label">Không gian làm việc</p>
-      <NavLinks items={items} page={page} onNavigate={navigate} />
+      <NavLinks items={items} page={page} unreadCount={unreadCount} onNavigate={navigate} />
       <div className="sidebar-footer"><div className="profile">{profile}</div>{signOut}</div>
     </aside>
     <div className="workspace-main">
@@ -127,11 +156,11 @@ function Workspace({ user, rememberLogout }) {
         <div className="profile topbar-profile">{profile}</div>
       </header>
       <main ref={main} id="main-content" className="content" tabIndex={-1}>
-        <Suspense fallback={<Loading />}><Page key={page} user={user} navigate={key => { location.hash = key; navigate(key); }} /></Suspense>
+        <Suspense fallback={<Loading />}><Page key={page} user={user} target={routeTarget} clearTarget={() => setRouteTarget(null)} navigate={(key, target = null) => { location.hash = key; navigate(key, target); }} /></Suspense>
       </main>
     </div>
     {mobileOpen && <Dialog title="Điều hướng" className="mobile-drawer" onClose={() => setMobileOpen(false)}>
-      <NavLinks items={items} page={page} onNavigate={navigate} />{signOut}
+      <NavLinks items={items} page={page} unreadCount={unreadCount} onNavigate={navigate} />{signOut}
     </Dialog>}
   </div>;
 }

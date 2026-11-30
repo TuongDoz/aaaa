@@ -21,6 +21,35 @@ class Reports {
         if(days<=0 || days>31)throw new IllegalArgumentException("Invalid report period");
     }
     UUID director(String bearer){return remote.actor(bearer,"DIRECTOR");}
+    Remote.Actor anyUser(String bearer){return remote.verified(bearer,Set.of("DIRECTOR","EMPLOYEE"));}
+    @Transactional
+    void syncScheduleDecisions(UUID employeeId){
+        var res=remote.progress("/internal/v1/schedules/decisions?employeeId="+employeeId);
+        for(var item:res.path("items")){
+            String scheduleId=item.path("scheduleId").asText();
+            long version=item.path("version").asLong();
+            String status=item.path("status").asText();
+            String type="APPROVED".equals(status)?"SCHEDULE_APPROVED":"SCHEDULE_REJECTED";
+            String key="schedule/"+scheduleId+"/v"+version;
+            var payload=new LinkedHashMap<String,Object>();
+            payload.put("scheduleId",scheduleId);
+            payload.put("projectId",item.path("projectId").asText());
+            payload.put("projectName",item.path("projectName").asText());
+            payload.put("projectCode",item.path("projectCode").asText(""));
+            payload.put("revision",item.path("revision").asInt());
+            payload.put("version",version);
+            payload.put("status",status);
+            if(!item.path("rejectionReason").isMissingNode() && !item.path("rejectionReason").isNull()){
+                payload.put("rejectionReason",item.path("rejectionReason").asText());
+            }
+            String decidedAt=item.path("decidedAt").isNull()?null:item.path("decidedAt").asText(null);
+            db.update("""
+                    insert into notification(id,recipient_id,notification_key,type,report_id,payload,created_at,delivery_status)
+                    values(?,?,?,?,null,?::jsonb,coalesce(?::timestamptz,now()),'DELIVERED')
+                    on conflict(recipient_id,notification_key) do nothing
+                    """,UUID.randomUUID(),employeeId,key,type,jobs.encode(payload),decidedAt);
+        }
+    }
     static ZonedDateTime latestCutoff(ZonedDateTime now,LocalTime time){
         var cutoff=now.toLocalDate().with(TemporalAdjusters.previousOrSame(DayOfWeek.THURSDAY)).atTime(time).atZone(now.getZone());
         return cutoff.isAfter(now)?cutoff.minusWeeks(1):cutoff;

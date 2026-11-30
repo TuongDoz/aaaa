@@ -30,6 +30,16 @@ class Sessions {
         catch(NoSuchAlgorithmException e) {throw new IllegalStateException(e);}
     }
     String hashPassword(String cleartext) { return passwords.encode(cleartext); }
+    boolean matchesPassword(String cleartext, String encoded) { return cleartext != null && encoded != null && passwords.matches(cleartext, encoded); }
+    @Transactional
+    public Grant renewSession(UUID id) {
+        var account=db.queryForMap("select * from account where id=? for update",id);
+        if(!Boolean.TRUE.equals(account.get("active"))) throw Fault.unauthorized();
+        var sid=UUID.randomUUID(); var refresh=fresh();
+        Instant end=Instant.now().plus(java.time.Duration.ofDays(days));
+        db.update("insert into auth_session(id,account_id,refresh_hash,expires_at) values(?,?,?,?)",sid,id,digest(refresh),Timestamp.from(end));
+        return grant(account,sid,refresh,end);
+    }
     private String fresh() {
         byte[] bytes = new byte[32]; random.nextBytes(bytes);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);

@@ -31,8 +31,8 @@ class Imports {
     }
     private static boolean missing(String value) {return value==null || value.isBlank();}
     private String parcelKey(Row r) {
-        if(missing(field(r,"locality")) || missing(field(r,"mapSheet")) || missing(field(r,"parcelNo"))) return null;
-        return s.encode(List.of(field(r,"locality"),field(r,"mapSheet"),field(r,"parcelNo")));
+        if(missing(field(r,"mapSheet")) || missing(field(r,"parcelNo"))) return null;
+        return s.encode(List.of(Objects.toString(field(r,"locality"),""),field(r,"mapSheet"),field(r,"parcelNo")));
     }
     private static boolean conflicts(String stored, String incoming) {
         return !missing(stored) && !missing(incoming) && !stored.equals(incoming);
@@ -124,11 +124,14 @@ class Imports {
             s.db.update("INSERT INTO project_citizen(project_id,citizen_id,source_ref) VALUES(?,?,?) ON CONFLICT DO NOTHING",p,c.get("id"),ref);
             UUID pc=(UUID)s.one("SELECT id FROM project_citizen WHERE project_id=? AND citizen_id=?",p,c.get("id")).get("id");
             assignments+=s.db.update("INSERT INTO assignment(project_id,project_citizen_id,membership_id,source_ref) VALUES(?,?,?,?) ON CONFLICT(project_citizen_id) WHERE ended_at IS NULL DO NOTHING",p,pc,m,ref);
-            if(parcelKey(row)!=null) {
+            if(parcelKey(row)!=null || !missing(field(row,"areaM2"))) {
+                String chars=field(row,"characteristics");
+                String proc=field(row,"processingStatus");
+                String mergedChars=missing(proc)?chars:(missing(chars)?"Trạng thái: "+proc:chars+" · Trạng thái: "+proc);
                 parcels+=s.db.update("""
                     INSERT INTO parcel(project_citizen_id,parcel_key,locality,parcel_no,map_sheet,area_m2,land_use,crops,characteristics,source_ref)
-                    VALUES(?,?,?,?,?,cast(nullif(?,'') AS numeric),?,?,?,?)
-                    """,pc,parcelKey(row),field(row,"locality"),field(row,"parcelNo"),field(row,"mapSheet"),field(row,"areaM2"),field(row,"landUse"),field(row,"crops"),field(row,"characteristics"),ref);
+                    VALUES(?,?,nullif(?,''),?,?,cast(nullif(?,'') AS numeric),?,?,?,?)
+                    """,pc,parcelKey(row),field(row,"locality"),field(row,"parcelNo"),field(row,"mapSheet"),field(row,"areaM2"),field(row,"landUse"),field(row,"crops"),mergedChars,ref);
             }
             s.db.update("INSERT INTO imported_source_row VALUES(?,?)",b.batchId,row.rowId);
         }

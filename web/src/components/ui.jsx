@@ -7,8 +7,10 @@ export const scheduleLabels = { NONE: 'Chưa có lịch', DRAFT: 'Bản nháp', 
 const scheduleTones = { APPROVED: 'success', SUBMITTED: 'warning', REJECTED: 'danger' };
 const percentFormat = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 });
 const dateFormat = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' });
+const dateOnlyFormat = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' });
 export const amount = value => value == null ? 'Chưa xác định' : percentFormat.format(value) + '%';
 export const dateTime = value => value ? dateFormat.format(new Date(value)) : '—';
+export const dateOnly = value => value ? dateOnlyFormat.format(new Date(value)) : '—';
 
 export function Badge({ children, tone = 'neutral' }) {
   return <span className={'badge badge--' + tone}><span aria-hidden="true" />{children}</span>;
@@ -54,11 +56,12 @@ function Paged({ path, refresh, children, empty, pageSize }) {
   const items = data.items ?? data;
   if (!Array.isArray(items)) return <Feedback>Dữ liệu trả về không đúng định dạng danh sách.</Feedback>;
   const total = Number.isFinite(data.total) ? data.total : null;
+  const totalPages = total == null ? null : Math.max(1, Math.ceil(total / pageSize));
   const hasNext = total == null ? items.length === pageSize : (page + 1) * pageSize < total;
   return <>
     {items.length ? children(items, data) : <Empty>{empty}</Empty>}
     {total != null || page > 0 || hasNext ? <footer className="pagination">
-      <span>{total == null ? 'Trang ' + (page + 1) : total === 0 ? '0 kết quả' : `${page * pageSize + 1}–${page * pageSize + items.length} / ${total}`}</span>
+      <span>{total == null ? 'Trang ' + (page + 1) : total === 0 ? '0 kết quả' : `${page + 1}/${totalPages}`}</span>
       {(page > 0 || hasNext) && <div>
         <button type="button" disabled={!page} onClick={() => setPage(page - 1)}>Trang trước</button>
         <button type="button" disabled={!hasNext} onClick={() => setPage(page + 1)}>Trang sau</button>
@@ -67,16 +70,21 @@ function Paged({ path, refresh, children, empty, pageSize }) {
   </>;
 }
 
-export function Table({ head, rows, label = 'Bảng dữ liệu', onRowClick }) {
+export function Table({ head, rows, label = 'Bảng dữ liệu', onRowClick, rowClassName }) {
   return <div className="table-scroll" tabIndex={0} role="region" aria-label={label}>
     <table role="table"><thead role="rowgroup"><tr role="row">{head.map((heading, index) =>
       <th key={index} scope="col" role="columnheader">{heading || <span className="sr-only">Thao tác</span>}</th>)}</tr></thead>
-      <tbody role="rowgroup">{rows.map(([id, ...cells]) => <tr key={id} role="row" className={onRowClick ? 'clickable-row' : undefined}
-        onClick={onRowClick ? event => { if (!event.target.closest('button,a,input,select,label')) onRowClick(id); } : undefined}>{cells.map((cell, index) =>
-        <td key={index} role="cell" data-field={head[index] || undefined}>
-          {head[index] && <span aria-hidden="true" className="mobile-cell-label">{head[index]}</span>}
-          <div className="cell-value">{cell ?? (head[index] ? '—' : null)}</div>
-        </td>)}</tr>)}</tbody>
+      <tbody role="rowgroup">{rows.map(([id, ...cells]) => {
+        const classes = [onRowClick && 'clickable-row', rowClassName?.(id)].filter(Boolean).join(' ') || undefined;
+        return <tr key={id} role="row" className={classes}
+          onClick={onRowClick ? event => { if (!event.target.closest('button,a,input,select,label')) onRowClick(id); } : undefined}>{cells.map((cell, index) => {
+          const headingText = typeof head[index] === 'string' ? head[index] : undefined;
+          return <td key={index} role="cell" data-field={headingText}>
+            {headingText && <span aria-hidden="true" className="mobile-cell-label">{headingText}</span>}
+            <div className="cell-value">{cell ?? (headingText ? '—' : null)}</div>
+          </td>;
+        })}</tr>;
+      })}</tbody>
     </table>
   </div>;
 }
@@ -153,8 +161,8 @@ export function Dialog({ title, onClose, children, className = '' }) {
   </dialog>;
 }
 
-export function Title({ title, description, children }) {
-  return <header className="page-head"><div><h1>{title}</h1>{description && <p>{description}</p>}</div>
+export function Title({ title, description, compact = false, children }) {
+  return <header className={'page-head' + (compact ? ' page-head--compact' : '')}><div><h1>{title}</h1>{description && <p>{description}</p>}</div>
     {children && <div className="page-actions">{children}</div>}
   </header>;
 }
@@ -198,9 +206,10 @@ export function useDebounced(value, milliseconds = 250) {
   return result;
 }
 
-function useDirectory(path, id, label) {
+function useDirectory(path, id, label, enabled = true) {
   const [names, setNames] = useState({});
   useEffect(() => {
+    if (!enabled) return undefined;
     let active = true;
     async function load() {
       const employees = {};
@@ -213,9 +222,9 @@ function useDirectory(path, id, label) {
     }
     load().catch(() => {});
     return () => { active = false; };
-  }, [path, id, label]);
+  }, [path, id, label, enabled]);
   return names;
 }
 
-export const useEmployeeNames = () => useDirectory('/accounts?role=EMPLOYEE', 'id', 'fullName');
+export const useEmployeeNames = (enabled = true) => useDirectory('/accounts?role=EMPLOYEE', 'id', 'fullName', enabled);
 export const useProjectNames = () => useDirectory('/statistics/projects', 'projectId', 'name');

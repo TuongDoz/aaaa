@@ -30,12 +30,17 @@ class Remote {
         auth = builder.baseUrl(authUrl).build();
         project = builder.baseUrl(projectUrl).build();
     }
-    UUID actor(String header, String role) {
+    record Actor(UUID id,String role) {}
+    Actor verified(String header, Set<String> roles) {
         if(header==null || !header.startsWith("Bearer ")) throw error(401,"Phiên không hợp lệ");
         var account = auth.post().uri("/internal/v1/auth/verify").body(Map.of("token",header.substring(7))).retrieve().body(JsonNode.class);
         if(account==null || !account.path("active").asBoolean() || !account.path("sessionValid").asBoolean()) throw error(401,"Phiên không hợp lệ");
-        if(!role.equals(account.path("role").asText())) throw error(403,"Sai quyền");
-        return UUID.fromString(account.path("accountId").asText());
+        String actual = account.path("role").asText();
+        if(!roles.contains(actual)) throw error(403,"Sai quyền");
+        return new Actor(UUID.fromString(account.path("accountId").asText()), actual);
+    }
+    UUID actor(String header, String role) {
+        return verified(header, Set.of(role)).id();
     }
     void membership(UUID projectId, UUID actor, String bearer) {
         var member=project.get().uri("/internal/v1/projects/{p}/membership?employeeId={e}",projectId,actor)
