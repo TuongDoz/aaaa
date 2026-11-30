@@ -29,7 +29,11 @@ class Accounts implements ApplicationRunner {
             .requestFactory(http).defaultHeader("X-Service-Name","auth").build();
     }
     private String hash(String password){
-        if(password==null || password.length()<env.getProperty("PASSWORD_MIN_LENGTH",Integer.class,12) || password.getBytes(StandardCharsets.UTF_8).length>72) throw Fault.invalid();
+        int min=env.getProperty("PASSWORD_MIN_LENGTH",Integer.class,8);
+        boolean hasUpper=password!=null && password.codePoints().anyMatch(Character::isUpperCase);
+        boolean hasSpecial=password!=null && password.codePoints().anyMatch(c->!Character.isLetterOrDigit(c) && !Character.isWhitespace(c));
+        if(password==null || password.length()<min || password.getBytes(StandardCharsets.UTF_8).length>72 || !hasUpper || !hasSpecial)
+            throw new Fault(422,"INVALID_INPUT","Mật khẩu phải có tối thiểu "+min+" ký tự (tối đa 72 byte), gồm ít nhất 1 chữ cái viết hoa và 1 ký tự đặc biệt.");
         return sessions.hashPassword(password);
     }
     @Override @Transactional public void run(ApplicationArguments ignored){

@@ -8,7 +8,7 @@ const origin = process.env.PTQD_TEST_ORIGIN || 'http://127.0.0.1:8080';
 const settings = process.env.PTQD_TEST_SETTINGS || new URL('../../work/local/settings.json', import.meta.url);
 const config = JSON.parse((await readFile(settings, 'utf8')).replace(/^\uFEFF/, ''));
 const tag = randomBytes(5).toString('hex');
-const localPassword = () => randomBytes(24).toString('base64url');
+const localPassword = () => randomBytes(24).toString('base64url') + 'A!';
 const localId = () => randomUUID();
 const scenarios = [];
 

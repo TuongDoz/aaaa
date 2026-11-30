@@ -93,7 +93,7 @@ class Imports {
         s.writable(b.actorId);
         s.one("SELECT id FROM project WHERE id=? FOR UPDATE",p);
         UUID m=s.member(p,b.actorId,true);
-        int citizens=0,assignments=0;
+        int citizens=0,assignments=0,parcels=0;
         // Different projects can refer to the same citizens. Lock them in a common order.
         var orderedRows = b.rows.stream().sorted(Comparator.comparing(
             (Row row) -> field(row,"identityKey"), Comparator.nullsFirst(Comparator.naturalOrder())
@@ -120,17 +120,19 @@ class Imports {
             if (missing(storedAddress) && !missing(address)) {
                 s.db.update("UPDATE citizen SET address=?,version=version+1 WHERE id=?",address,c.get("id"));
             }
-            String ref=s.encode(Map.of("batchId",b.batchId,"rowId",row.rowId,"locator",row.sourceLocator));
+            String ref=s.encode(Map.of("batchId",b.batchId,"rowId",row.rowId,"locator",row.sourceLocator,"assignedEmployee",Objects.toString(field(row,"assignedEmployee"),"")));
             s.db.update("INSERT INTO project_citizen(project_id,citizen_id,source_ref) VALUES(?,?,?) ON CONFLICT DO NOTHING",p,c.get("id"),ref);
             UUID pc=(UUID)s.one("SELECT id FROM project_citizen WHERE project_id=? AND citizen_id=?",p,c.get("id")).get("id");
             assignments+=s.db.update("INSERT INTO assignment(project_id,project_citizen_id,membership_id,source_ref) VALUES(?,?,?,?) ON CONFLICT(project_citizen_id) WHERE ended_at IS NULL DO NOTHING",p,pc,m,ref);
-            s.db.update("""
-                INSERT INTO parcel(project_citizen_id,parcel_key,locality,parcel_no,map_sheet,area_m2,land_use,crops,characteristics,source_ref)
-                VALUES(?,?,?,?,?,cast(nullif(?,'') AS numeric),?,?,?,?)
-                """,pc,parcelKey(row),field(row,"locality"),field(row,"parcelNo"),field(row,"mapSheet"),field(row,"areaM2"),field(row,"landUse"),field(row,"crops"),field(row,"characteristics"),ref);
+            if(parcelKey(row)!=null) {
+                parcels+=s.db.update("""
+                    INSERT INTO parcel(project_citizen_id,parcel_key,locality,parcel_no,map_sheet,area_m2,land_use,crops,characteristics,source_ref)
+                    VALUES(?,?,?,?,?,cast(nullif(?,'') AS numeric),?,?,?,?)
+                    """,pc,parcelKey(row),field(row,"locality"),field(row,"parcelNo"),field(row,"mapSheet"),field(row,"areaM2"),field(row,"landUse"),field(row,"crops"),field(row,"characteristics"),ref);
+            }
             s.db.update("INSERT INTO imported_source_row VALUES(?,?)",b.batchId,row.rowId);
         }
-        var response=Map.of("receiptId",key,"createdCitizens",citizens,"createdParcels",b.rows.size(),"assignedCount",assignments);
+        var response=Map.of("receiptId",key,"createdCitizens",citizens,"createdParcels",parcels,"assignedCount",assignments);
         String data=s.encode(response);
         s.db.update("INSERT INTO import_receipt(idempotency_key,project_id,actor_id,batch_id,revision,payload_hash,response_data) VALUES(?,?,?,?,?,?,cast(? AS jsonb))",key,p,b.actorId,b.batchId,b.revision,hash,data);
         s.audit(p,b.actorId,"IMPORT_CONFIRMED","import_batch",b.batchId);

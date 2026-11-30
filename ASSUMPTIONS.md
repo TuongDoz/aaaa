@@ -16,6 +16,7 @@
 | Q14 | Phần việc chưa có kết quả GREEN ở đủ 12 bước phải được chuyển cho thành viên đang hoạt động trong cùng dự án trước khi vô hiệu hóa. Giám đốc thực hiện chuyển giao, các kết quả đã nhập gắn với hồ sơ và được giữ lại. |
 | D05 | Lô có thể xác nhận nhiều đợt. Mỗi đợt khóa revision và các dòng được chọn, lưu biên nhận cùng giao dịch. Dòng còn lại giữ trong lô, dòng đã xác nhận ở chế độ chỉ đọc. |
 | D10 | JDK 21, Maven 3.9, Spring Boot 3.5.8, Spring Cloud 2025.0.0, PostgreSQL 18 local và React/Vite. Một instance, ba database và ba role riêng. Local chỉ bind loopback. Thông tin xác thực local phát sinh trong thư mục làm việc khi chuẩn bị môi trường. |
+| D11 | Theo yêu cầu nâng cấp của người dùng ngày 29/11/2026, dùng Java 25 LTS thay JDK 21 trong D10. Phạm vi chỉ gồm target biên dịch/runtime backend, image container Java, launcher local và hướng dẫn chạy; không đổi framework, database, React hay hợp đồng. Tác động: Maven reactor bốn module, Dockerfile, ops/local/Start.ps1 và hướng dẫn local. |
 
 Các khóa cấu hình chính gồm `PROJECT_PROGRESS_FORMULA`, `PROJECT_ALERT_TARGET`, `PROJECT_END_BOUNDARY`, `DRS_REPORT_CUTOFF`, `DRS_REPORT_ZONE`, `DRS_REPORT_PERIOD_DAYS`. Chu kỳ quét, giới hạn tệp và thông số phiên nằm trong cấu hình của service tương ứng. Chính sách lưu trữ sản xuất, RPO/RTO và mục tiêu tải cần chốt trong nghiệm thu vận hành.
 

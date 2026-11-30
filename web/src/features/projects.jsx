@@ -4,7 +4,8 @@ import { ActionForm, Badge, Box, Dialog, Empty, Feedback, Field, List, Loading, 
   SearchField, Segments, Table, Title, dateTime, useDebounced, useDetail, useEmployeeNames } from '../components/ui.jsx';
 import { Icon } from '../components/icons.jsx';
 import { ScheduleEditor } from './schedules.jsx';
-import Imports from './imports.jsx';
+import { CreateAccountDialog } from './accounts.jsx';
+import Imports, { AddFileDialog } from './imports.jsx';
 import ProjectCitizens from './citizens.jsx';
 
 const outcomes = { GRAY: 'Chưa xong', GREEN: 'Thành công', RED: 'Từ chối / vướng mắc' };
@@ -13,7 +14,7 @@ const stepLabel = number => 'Bước ' + String(number).padStart(2, '0');
 const initials = name => name?.trim().split(/\s+/).slice(-2).map(part => part[0]).join('').toUpperCase() || 'NV';
 
 function Overview({ navigate, revision }) {
-  const employees = useDetail('/accounts?role=EMPLOYEE&size=1');
+  const employees = useDetail('/accounts?role=EMPLOYEE&size=1', revision);
   const projects = useDetail('/statistics/projects?size=1');
   const schedules = useDetail('/schedules?status=SUBMITTED&size=1');
   const notifications = useDetail('/notifications?unread=true&size=1', revision);
@@ -36,31 +37,15 @@ function Overview({ navigate, revision }) {
   </>;
 }
 
-function Discovery({ mode, onClose, onChanged }) {
-  const [term, setTerm] = useState('');
-  return <Dialog title={mode === 'create' ? 'Tạo dự án mới' : 'Tham gia dự án'} onClose={onClose}>
-    {mode === 'create' ? <ActionForm label="Tạo dự án" icon="plus" run={async body => {
-      await api('/projects', { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() }, body });
-      onChanged('Đã tạo dự án.');
+function Discovery({ onClose, onChanged }) {
+  return <Dialog title="Tạo dự án mới" onClose={onClose}>
+    <ActionForm label="Tạo dự án" icon="plus" run={async body => {
+      const created = await api('/projects', { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() }, body });
+      onChanged(created?.identityKey ? 'Đã tạo dự án (Mã dự án: ' + created.identityKey + ').' : 'Đã tạo dự án.');
     }}>
-      <Field label="Mã dự án" name="identityKey" required />
       <Field label="Tên dự án" name="name" required />
-      <Field label="Số hiệu văn bản" name="documentRef" />
-    </ActionForm> : <>
-      <ActionForm label="Tìm theo mã" icon="search" run={body => { setTerm(body.code.trim()); return false; }}>
-        <Field label="Mã dự án" name="code" required hint="Nhập mã dự án đã được cung cấp trong buổi phân công." />
-      </ActionForm>
-      {term && <List path={'/projects/candidates' + params({ documentRef: term })} empty="Không tìm thấy dự án theo mã này.">
-        {items => items.map(project => <div key={project.projectId} className="detail-block">
-          <strong>{project.name}</strong>
-          {project.joined ? <p><Badge tone="success">Đã tham gia</Badge></p> :
-            <ActionForm label="Tham gia" run={async () => {
-              await api('/projects/' + project.projectId + '/memberships/self', { method: 'POST', body: { confirmationRef: term } });
-              onChanged('Đã tham gia dự án.');
-            }} />}
-        </div>)}
-      </List>}
-    </>}
+      <Field label="Số hiệu văn bản" name="documentRef" hint="Mã dự án sẽ được tự động tạo theo số nguyên." />
+    </ActionForm>
   </Dialog>;
 }
 
@@ -74,15 +59,22 @@ export default function Projects({ user, navigate }) {
   const projectPanel = useRef(null);
   const term = useDebounced(search);
   const [revision, reload] = useReducer(value => value + 1, 0);
+  const openProject = project => { setSelected(project); window.scrollTo(0, 0); };
   const projectTable = <Box title={employee ? 'Dự án của ' + employee.fullName : 'Danh sách dự án'} icon="folder">
     {director && !employee ? <Empty icon="users">Chọn một nhân viên để xem các dự án được giao.</Empty> :
       <List path={'/projects' + params({ employeeId: employee?.id })} refresh={revision}
-        empty={director ? 'Nhân viên này chưa có dự án.' : 'Bạn chưa tham gia dự án nào.'}>
-        {items => <Table label="Danh sách dự án" head={['Dự án', 'Lịch trình', 'Tiến độ', '']} rows={items.map(project => [
-          project.id, <div className="row-title"><strong>{project.name}</strong><small>{project.identityKey}</small></div>,
-          <ScheduleBadge status={project.scheduleStatus} />, <Meter value={project.progress} />,
-          <button type="button" className="text-button" onClick={() => { setSelected(project); window.scrollTo(0, 0); }}>Mở dự án <Icon name="arrow" size={16} /></button>,
-        ])} />}
+        empty={director ? 'Nhân viên này chưa có dự án.' : 'Bạn chưa có dự án nào.'}>
+        {items => <Table label="Danh sách dự án" head={['Dự án', 'Lịch trình', 'Tiến độ', '']}
+          onRowClick={id => { const match = items.find(p => p.id === id); if (match) openProject(match); }}
+          rows={items.map(project => [
+            project.id,
+            <div className="row-title">
+              <button type="button" className="text-button row-link" onClick={() => openProject(project)}>{project.name}</button>
+              <small>{['Mã dự án: ' + project.identityKey, project.documentRef && ('Số hiệu: ' + project.documentRef)].filter(Boolean).join(' · ')}</small>
+            </div>,
+            <ScheduleBadge status={project.scheduleStatus} />, <Meter value={project.progress} />,
+            <button type="button" className="text-button" onClick={() => openProject(project)}>Mở dự án <Icon name="arrow" size={16} /></button>,
+          ])} />}
       </List>}
   </Box>;
 
@@ -92,10 +84,9 @@ export default function Projects({ user, navigate }) {
   return <>
     <Title title={director ? 'Theo dõi nhân viên' : 'Dự án của tôi'}
       description={director ? 'Xem phạm vi phụ trách và tình trạng từng dự án.' : 'Theo dõi dự án, lịch trình và hồ sơ trong phần việc được giao.'}>
-      {!director && <>
-        <button type="button" onClick={() => setMode('join')}><Icon name="users" size={18} />Tham gia dự án</button>
-        <button type="button" className="primary" onClick={() => setMode('create')}><Icon name="plus" size={18} />Tạo dự án</button>
-      </>}
+      {director ? <button type="button" className="primary" onClick={() => setMode('createEmployee')}>
+        <Icon name="plus" size={18} />Tạo nhân viên
+      </button> : <button type="button" className="primary" onClick={() => setMode('create')}><Icon name="plus" size={18} />Tạo dự án</button>}
     </Title>
     <div className="page-stack">
       {notice && <Feedback tone="success">{notice}</Feedback>}
@@ -103,7 +94,7 @@ export default function Projects({ user, navigate }) {
         <Overview navigate={navigate} revision={revision} />
         <div className="layout-split">
           <Box title="Danh sách nhân viên" icon="users" actions={<SearchField label="Tìm nhân viên" value={search} onChange={setSearch} />}>
-            <List path={'/accounts' + params({ role: 'EMPLOYEE', search: term })} empty={term ? 'Không tìm thấy nhân viên phù hợp.' : 'Chưa có tài khoản nhân viên.'}>
+            <List path={'/accounts' + params({ role: 'EMPLOYEE', search: term })} refresh={revision} empty={term ? 'Không tìm thấy nhân viên phù hợp.' : 'Chưa có tài khoản nhân viên.'}>
               {items => <Table label="Danh sách nhân viên" head={['Nhân viên', 'Trạng thái', '']} rows={items.map(person => [
                 person.id, <div className="person"><span className="avatar" aria-hidden="true">{initials(person.fullName)}</span>
                   <div className="row-title"><strong>{person.fullName}</strong><small>{person.username}</small></div></div>,
@@ -120,27 +111,38 @@ export default function Projects({ user, navigate }) {
         </div>
       </> : projectTable}
     </div>
-    {mode && <Discovery mode={mode} onClose={() => setMode(null)} onChanged={message => { setMode(null); setNotice(message); reload(); }} />}
+    {mode === 'createEmployee' && <CreateAccountDialog onClose={() => setMode(null)} onCreated={() => {
+      setMode(null);
+      setNotice('Đã lưu. Tài khoản nhân viên đã được tạo.');
+      reload();
+    }} />}
+    {(mode === 'create') && <Discovery onClose={() => setMode(null)} onChanged={message => { setMode(null); setNotice(message); reload(); }} />}
   </>;
 }
 
 function ProjectDetail({ project, director, employee, user, back }) {
   const [tab, setTab] = useState('steps');
+  const [addFileOpen, setAddFileOpen] = useState(false);
+  const [detailRevision, reloadDetail] = useReducer(value => value + 1, 0);
   const items = [['steps', '12 bước', 'map']];
   if (!director && project.createdBy === user.accountId) items.push(['schedule', 'Lịch trình', 'calendar']);
   if (!director) items.push(['imports', 'Nhập tài liệu', 'upload']);
   if (director) items.push(['members', 'Thành viên', 'users'], ['assignments', 'Chuyển giao', 'swap']);
   return <>
     <button type="button" className="text-button" onClick={back}><Icon name="back" size={18} /> Về danh sách</button>
-    <Title title={project.name} description={[project.identityKey, employee?.fullName].filter(Boolean).join(' · ')}>
+    <Title title={project.name} description={['Mã dự án: ' + project.identityKey, project.documentRef && ('Số hiệu: ' + project.documentRef), employee?.fullName].filter(Boolean).join(' · ')}>
       <ScheduleBadge status={project.scheduleStatus} />
+      {!director && <button type="button" className="primary" onClick={() => setAddFileOpen(true)}>
+        <Icon name="upload" size={18} />Add file
+      </button>}
     </Title>
     <Segments label="Nội dung dự án" items={items} active={tab} onChange={setTab} />
-    {tab === 'steps' && <Progress projectId={project.id} employeeId={employee?.id} director={director} />}
+    {tab === 'steps' && <Progress key={detailRevision} projectId={project.id} employeeId={employee?.id} director={director} />}
     {tab === 'schedule' && <ScheduleEditor projectId={project.id} />}
-    {tab === 'imports' && <Imports projectId={project.id} />}
+    {tab === 'imports' && <Imports key={detailRevision} projectId={project.id} />}
     {tab === 'members' && <Members projectId={project.id} />}
     {tab === 'assignments' && <Assignments projectId={project.id} employeeId={employee.id} />}
+    {addFileOpen && <AddFileDialog projectId={project.id} onClose={() => setAddFileOpen(false)} onChanged={reloadDetail} />}
   </>;
 }
 
@@ -196,7 +198,10 @@ function Progress({ projectId, employeeId, director }) {
           {item.color === 'GREEN' ? 'Hoàn thành' : item.overdue ? 'Quá hạn' : item.accessible ? 'Đã mở' : 'Chưa mở'}
         </Badge>
         <Meter value={item.percent} label={'Tiến độ ' + stepLabel(item.stepNo)} tone={tones[item.color]} />
-        <small>{item.start || item.startsAt ? dateTime(item.start ?? item.startsAt) + ' → ' + dateTime(item.end ?? item.endsAt) : 'Chưa có thời gian hiệu lực'}</small>
+        <div className="step-times">
+          <small>Bắt đầu: {item.start || item.startsAt ? dateTime(item.start ?? item.startsAt) : 'Chưa thiết lập'}</small>
+          <small>Kết thúc: {item.end || item.endsAt ? dateTime(item.end ?? item.endsAt) : 'Chưa thiết lập'}</small>
+        </div>
       </button>)}</div>
     </Box>
     <ProjectCitizens projectId={projectId} director={director} onChanged={reload} />

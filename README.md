@@ -22,7 +22,8 @@ docker compose --env-file work/docker/backend.env stop
 
 ## Chạy local trên Windows
 
-Cần PowerShell 7, JDK 21, Maven 3.9, Node.js 24 và PostgreSQL 18 với công cụ dòng lệnh. Cổng 5173 phục vụ giao diện, 8080 phục vụ Gateway, 8081–8083 dành cho backend và 55432 cho PostgreSQL local.
+Cần PowerShell 7, JDK 25 LTS, Maven 3.9, Node.js 24 và PostgreSQL 18 với công cụ dòng lệnh. Cổng 5173 phục vụ giao diện, 8080 phục vụ Gateway, 8081–8083 dành cho backend và 55432 cho PostgreSQL local.
+Đảm bảo `JAVA_HOME` và `PATH` dùng JDK 25 khi build bằng Maven và khởi động backend local.
 
 ```powershell
 mvn -B -ntp "-Dmaven.repo.local=work/maven-cache" verify

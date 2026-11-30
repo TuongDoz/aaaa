@@ -7,7 +7,16 @@ $state = 'work/local'
 $pgdata = Join-Path $env:LOCALAPPDATA 'PTQD-MVP/local-pg-55432'
 $cfg = Join-Path $state 'settings.json'
 New-Item -Type Directory -Force -Path $state | Out-Null
-function New-Key { [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(36)) }
+function New-Key {
+    $bytes = New-Object byte[] 36
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        $rng.GetBytes($bytes)
+        [Convert]::ToBase64String($bytes)
+    } finally {
+        $rng.Dispose()
+    }
+}
 if (!(Test-Path $cfg)) {
     $settings = @{ JWT_SECRET = (New-Key); BOOTSTRAP_DIRECTOR_USERNAME='giamdoc'; BOOTSTRAP_DIRECTOR_PASSWORD=(New-Key); BOOTSTRAP_ADMIN_USERNAME='quantri'; BOOTSTRAP_ADMIN_PASSWORD=(New-Key); PG_SUPER_PASSWORD=(New-Key); PG_PORT=$Port }
     foreach ($svc in 'auth','project','drs','gateway') {
@@ -20,7 +29,11 @@ if (!(Test-Path $cfg)) {
     }
     $settings | ConvertTo-Json | Set-Content $cfg -Encoding utf8
 }
-$s = Get-Content $cfg -Raw | ConvertFrom-Json -AsHashtable
+$json = Get-Content $cfg -Raw | ConvertFrom-Json
+$s = @{}
+foreach ($property in $json.PSObject.Properties) {
+    $s[$property.Name] = $property.Value
+}
 $Port = $s.PG_PORT
 if (!(Test-Path "$pgdata/PG_VERSION")) {
     $pw = Join-Path $state 'init.pw'

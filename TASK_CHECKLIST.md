@@ -90,6 +90,7 @@
 | D08 | T01, T03 | Technical Lead | Đã áp dụng quyết định kỹ thuật cho MVP local | ASSUMPTIONS.md và contracts |
 | D09 | T12, T23–T25 | Technical Lead | Đã áp dụng quyết định kỹ thuật cho MVP local | ASSUMPTIONS.md và contracts |
 | D10 | T02, T04, T26, T27 | Technical Lead | Đã áp dụng quyết định kỹ thuật cho MVP local | ASSUMPTIONS.md và contracts |
+| D11 | T02, T26–T27 | Người dùng yêu cầu nâng cấp | Java 25.0.5.1 LTS; Maven tests 8/8 đạt; 4 image build và xác nhận JRE 25; launcher local kiểm Java 25; phạm vi tại ASSUMPTIONS.md | Yêu cầu người dùng, 29/11/2026 |
 
 ## Mục kiểm khi đóng từng task
 

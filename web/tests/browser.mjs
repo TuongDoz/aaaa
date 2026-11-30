@@ -79,7 +79,7 @@ try {
 
   const tag = randomBytes(5).toString('hex');
   const employee = 'browser-' + tag;
-  const password = randomBytes(24).toString('base64url');
+  const password = randomBytes(24).toString('base64url') + 'A!';
   await button('Cấp tài khoản').click();
   const accountForm = page.getByRole('dialog', { name: 'Cấp tài khoản' });
   await accountForm.getByLabel('Tên đăng nhập', { exact: true }).fill(employee);
@@ -94,12 +94,13 @@ try {
   await button('Tạo dự án').click();
   const projectForm = page.getByRole('dialog', { name: 'Tạo dự án mới' });
   const projectName = 'Dự án thử giao diện ' + tag;
-  await projectForm.getByLabel('Mã dự án', { exact: true }).fill('UX-' + tag);
   await projectForm.getByLabel('Tên dự án', { exact: true }).fill(projectName);
+  await projectForm.getByLabel('Số hiệu văn bản', { exact: true }).fill('VB-' + tag);
   const createResponse = page.waitForResponse(response => response.url().endsWith('/api/v1/projects') && response.request().method() === 'POST');
   await button('Tạo dự án', projectForm).click();
-  const { projectId } = await (await createResponse).json();
+  const { projectId, identityKey } = await (await createResponse).json();
   assert.ok(projectId);
+  assert.match(String(identityKey), /^\d+$/);
   await button('Mở dự án').click();
   await page.getByRole('heading', { name: 'Quy trình 12 bước' }).waitFor();
   assert.equal(await page.locator('.step-card:disabled').count(), 12);

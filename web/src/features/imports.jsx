@@ -4,7 +4,8 @@ import { ActionForm, Badge, Box, Dialog, Feedback, Field, List, Loading, Table, 
 import { Icon } from '../components/icons.jsx';
 
 const fields = {
-  identityKey: 'Mã người dân nội bộ', fullName: 'Họ và tên', address: 'Địa chỉ', locality: 'Địa bàn thửa',
+  fullName: 'Họ và tên', address: 'Địa chỉ', assignedEmployee: 'Nhân viên phụ trách',
+  identityKey: 'Mã người dân nội bộ', locality: 'Địa bàn thửa',
   mapSheet: 'Tờ bản đồ', parcelNo: 'Số hiệu thửa đất', areaM2: 'Diện tích (m²)', landUse: 'Mục đích sử dụng', crops: 'Hoa màu', characteristics: 'Đặc điểm',
 };
 const statuses = {
@@ -83,13 +84,15 @@ function Batch({ id, onChanged }) {
     {editable && <p className="muted">Đối chiếu dữ liệu gốc, sửa các dòng cần thiết rồi chọn những dòng bạn muốn xác nhận.</p>}
     {editable && <p className="muted">Có thể xác nhận hồ sơ thiếu mã người dân hoặc thông tin thửa. Các trường còn thiếu sẽ hiển thị để đối chiếu sau.</p>}
     {rowsVisible && <List key={data.revision} path={path + '/rows'} refresh={revision} empty="Không có dòng nào trong lô này.">
-      {items => <Table label="Dữ liệu đã trích xuất" head={['Chọn', 'Người dân', 'Số hiệu thửa đất', 'Tình trạng', '']} rows={items.map(row => [
+      {items => <Table label="Dữ liệu đã trích xuất" head={['Chọn', 'Họ và tên', 'Địa chỉ', 'Nhân viên phụ trách', 'Tình trạng', '']} rows={items.map(row => [
         row.rowId,
         <label className="check-control"><input aria-label={'Chọn ' + (row.draftData?.fullName || row.rowId)} type="checkbox"
           disabled={!editable || row.confirmed} checked={selected.includes(row.rowId)}
           onChange={event => setSelected(values => event.target.checked ? [...values, row.rowId] : values.filter(value => value !== row.rowId))} /></label>,
-        <div className="row-title"><strong>{row.draftData?.fullName || 'Chưa có họ tên'}</strong><small>{row.draftData?.identityKey || 'Thiếu mã người dân nội bộ'}</small></div>,
-        row.draftData?.parcelNo,
+        <div className="row-title"><strong>{row.draftData?.fullName || 'Chưa có họ tên'}</strong>
+          <small>{[row.draftData?.identityKey || 'Thiếu mã người dân nội bộ', row.draftData?.parcelNo && ('Thửa ' + row.draftData.parcelNo)].filter(Boolean).join(' · ')}</small></div>,
+        row.draftData?.address,
+        row.draftData?.assignedEmployee,
         <Badge tone={row.confirmed ? 'success' : 'neutral'}>{row.confirmed ? 'Đã xác nhận' : 'Bản nháp'}</Badge>,
         <button type="button" className="text-button" onClick={() => setEdit({ row, revision: data.revision })}>{editable && !row.confirmed ? 'Kiểm tra và sửa' : 'Xem nguồn'}</button>,
       ])} />}
@@ -131,6 +134,25 @@ function Batch({ id, onChanged }) {
         <li key={issue.rowId + '-' + index}>{issue.name || 'Dòng chưa có họ tên'} · {issueLabel(issue.code)}</li>)}</ul>
       : <Feedback tone="success">Không phát hiện lỗi trong các dòng được kiểm tra.</Feedback>)}
   </Box>;
+}
+
+export function AddFileDialog({ projectId, onClose, onChanged }) {
+  const [batchId, setBatchId] = useState(null);
+  const path = '/projects/' + projectId + '/imports';
+  return <Dialog title="Add file" onClose={onClose}>
+    <ActionForm reset className="upload-area" label="Đọc file Excel" icon="upload" run={async values => {
+      const body = new FormData();
+      body.set('file', values.file);
+      const batch = await api(path, { method: 'POST', body, headers: { 'Idempotency-Key': crypto.randomUUID() } });
+      setBatchId(batch.batchId);
+      if (onChanged) onChanged();
+      return 'Đã nhận tệp. Đang đọc dữ liệu Excel…';
+    }}>
+      <Field label="Chọn tệp Excel" name="file" type="file" accept=".xlsx,.docx" required
+        hint="Hỗ trợ XLSX (DOCX) với các cột: Họ và tên, Địa chỉ, Nhân viên phụ trách." />
+    </ActionForm>
+    {batchId && <Batch key={batchId} id={batchId} onChanged={onChanged ?? (() => {})} />}
+  </Dialog>;
 }
 
 export default function Imports({ projectId }) {

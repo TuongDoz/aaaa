@@ -2,8 +2,14 @@
 param()
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path "$PSScriptRoot/../..").Path
+$javaCommand=if($env:JAVA_HOME){Join-Path $env:JAVA_HOME 'bin\java.exe'}else{(Get-Command java -ErrorAction Stop).Source}
+if (!(Test-Path $javaCommand)){throw "Java runtime not found: $javaCommand"}
+$javaVersionOutput=& $env:ComSpec /d /c "`"$javaCommand`" -version 2>&1" | Out-String
+if ($LASTEXITCODE -ne 0 -or $javaVersionOutput -notmatch 'version "25(?:\.|")'){throw 'Java 25 is required. Set JAVA_HOME or PATH to JDK 25.'}
 & "$PSScriptRoot/Initialize.ps1"
-$s=Get-Content "$root/work/local/settings.json" -Raw | ConvertFrom-Json -AsHashtable
+$json=Get-Content "$root/work/local/settings.json" -Raw | ConvertFrom-Json
+$s=@{}
+foreach ($property in $json.PSObject.Properties) {$s[$property.Name]=$property.Value}
 foreach ($k in $s.Keys) {if($k -notlike 'PG_*'){[Environment]::SetEnvironmentVariable($k,$s[$k],'Process')}}
 Set-Location $root
 $launched=@()
@@ -15,7 +21,7 @@ try {
         $port=@{'auth-service'=8081;'project-service'=8082;'document-report-service'=8083;'gateway'=8080}[$name]
         if(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue){throw "Port $port already in use"}
         $relativeJar = "$component/target/$($jar.Name)"
-        $p=Start-Process java -ArgumentList @('-Xmx256m','-jar',$relativeJar) -WindowStyle Hidden -PassThru -RedirectStandardOutput "work/local/$name.log" -RedirectStandardError "work/local/$name.err"
+        $p=Start-Process $javaCommand -ArgumentList @('-Xmx256m','-jar',$relativeJar) -WindowStyle Hidden -PassThru -RedirectStandardOutput "work/local/$name.log" -RedirectStandardError "work/local/$name.err"
         $launched+=$p
     }
     $web=Start-Process node -ArgumentList @('node_modules/vite/bin/vite.js') -WorkingDirectory "$root/web" -WindowStyle Hidden -PassThru -RedirectStandardOutput "$root/work/local/web.log" -RedirectStandardError "$root/work/local/web.err"

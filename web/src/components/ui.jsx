@@ -67,11 +67,12 @@ function Paged({ path, refresh, children, empty, pageSize }) {
   </>;
 }
 
-export function Table({ head, rows, label = 'Bảng dữ liệu' }) {
+export function Table({ head, rows, label = 'Bảng dữ liệu', onRowClick }) {
   return <div className="table-scroll" tabIndex={0} role="region" aria-label={label}>
     <table role="table"><thead role="rowgroup"><tr role="row">{head.map((heading, index) =>
       <th key={index} scope="col" role="columnheader">{heading || <span className="sr-only">Thao tác</span>}</th>)}</tr></thead>
-      <tbody role="rowgroup">{rows.map(([id, ...cells]) => <tr key={id} role="row">{cells.map((cell, index) =>
+      <tbody role="rowgroup">{rows.map(([id, ...cells]) => <tr key={id} role="row" className={onRowClick ? 'clickable-row' : undefined}
+        onClick={onRowClick ? event => { if (!event.target.closest('button,a,input,select,label')) onRowClick(id); } : undefined}>{cells.map((cell, index) =>
         <td key={index} role="cell" data-field={head[index] || undefined}>
           {head[index] && <span aria-hidden="true" className="mobile-cell-label">{head[index]}</span>}
           <div className="cell-value">{cell ?? (head[index] ? '—' : null)}</div>
@@ -80,10 +81,12 @@ export function Table({ head, rows, label = 'Bảng dữ liệu' }) {
   </div>;
 }
 
-export function Field({ label, hint, ...props }) {
+export function Field({ label, hint, error, ...props }) {
   const id = useId();
+  const describedBy = [hint && id + '-hint', error && id + '-error'].filter(Boolean).join(' ') || undefined;
   return <label className="field" htmlFor={id}><span><span id={id + '-label'}>{label}</span>{props.required && <span className="required" aria-hidden="true"> *</span>}</span>
-    <input {...props} id={id} aria-labelledby={id + '-label'} aria-describedby={hint ? id + '-hint' : undefined} />
+    <input {...props} id={id} aria-invalid={error ? 'true' : undefined} aria-labelledby={id + '-label'} aria-describedby={describedBy} />
+    {error && <small id={id + '-error'} className="field-error" role="alert">{error}</small>}
     {hint && <small id={id + '-hint'}>{hint}</small>}
   </label>;
 }

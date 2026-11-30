@@ -115,6 +115,8 @@
   .sidebar .sign-out:hover:not(:disabled) { background:#233b5d; }
   .field { display:grid; align-content:start; gap:6px; min-width:0; text-align:left; font-size:.875rem; font-weight:640; }
   .field small { font-size:.78rem; font-weight:450; }
+  .field small.field-error { color:var(--red); font-weight:600; }
+  .field input[aria-invalid="true"] { border-color:var(--red); background:var(--red-pale); }
   .required { color:var(--red); }
   input,select,textarea { width:100%; min-width:0; min-height:44px; padding:8px 11px; border:1px solid var(--field); border-radius:var(--control-radius); background:var(--surface); font-size:1rem; }
   input::placeholder { color:#5d6e85; }
@@ -149,6 +151,9 @@
   .cell-value { min-width:0; }
   .row-title { display:grid; gap:2px; min-width:130px; }
   .row-title small { font-size:.78rem; }
+  .clickable-row { cursor:pointer; }
+  .clickable-row:hover { background:#f3f7ff; }
+  .row-link { padding:0; min-height:0; font-weight:700; text-align:left; justify-content:flex-start; }
   .person { display:flex; align-items:center; gap:10px; min-width:145px; }
   .person .avatar { width:37px; height:37px; background:#e7effd; }
   .pagination { display:flex; align-items:center; justify-content:space-between; gap:9px; flex-wrap:wrap; color:var(--muted); font-size:.84rem; }
@@ -203,6 +208,7 @@
   .step-card:disabled { opacity:1; color:#52647c; border-style:dashed; background:#f5f7fa; }
   .step-card .meter { flex-wrap:wrap; }
   .step-number { font-size:.98rem; color:var(--ink); }
+  .step-times { display:grid; gap:2px; width:100%; margin-top:auto; padding-top:6px; border-top:1px dashed var(--line); }
   .schedule-row { display:grid; grid-template-columns:92px repeat(2,minmax(0,1fr)); gap:12px; align-items:center; padding:12px; background:#f6f8fc; border:1px solid var(--line); border-radius:10px; }
   .filter-bar { display:flex; align-items:end; flex-wrap:wrap; gap:12px; }
   .filter-bar .field { min-width:min(164px,100%); }

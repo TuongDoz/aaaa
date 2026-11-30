@@ -30,14 +30,17 @@ class Progress {
         return total==0?null:BigDecimal.valueOf(green).multiply(BigDecimal.valueOf(100)).divide(BigDecimal.valueOf(total),8,RoundingMode.HALF_UP);
     }
     boolean past(OffsetDateTime now,OffsetDateTime end) {return inclusive?now.isAfter(end):!now.isBefore(end);}
-    Map<String,Object> state(int step,long green,long total,OffsetDateTime start,OffsetDateTime end,OffsetDateTime now) {
-        boolean overdue=end!=null && past(now,end);
+    Map<String,Object> state(int step,long green,long total,OffsetDateTime start,OffsetDateTime end,OffsetDateTime now,boolean approved) {
+        boolean overdue=approved && end!=null && past(now,end);
         String color=total>0 && green==total?"GREEN":overdue && total>0 && BigDecimal.valueOf(green).multiply(BigDecimal.valueOf(2)).compareTo(BigDecimal.valueOf(total))<0?"RED":"GRAY";
         Map<String,Object> result=new LinkedHashMap<>();
         result.put("stepNo",step);result.put("green",green);result.put("total",total);result.put("percent",percentage(green,total));
-        result.put("color",color);result.put("overdue",overdue);result.put("accessible",start!=null&&!now.isBefore(start));
+        result.put("color",color);result.put("overdue",overdue);result.put("accessible",approved && start!=null && !now.isBefore(start));
         result.put("start",start);result.put("end",end);
         return result;
+    }
+    Map<String,Object> state(int step,long green,long total,OffsetDateTime start,OffsetDateTime end,OffsetDateTime now) {
+        return state(step,green,total,start,end,now,true);
     }
     UUID membership(UUID p, UUID employee) {return store.member(p,Actor.current().scope(employee),false);}
     private Map<String,Object> window(UUID p,int n){
@@ -56,11 +59,15 @@ class Progress {
         UUID m=membership(p,employeeId);
         OffsetDateTime now=OffsetDateTime.now(ZoneOffset.UTC);
         var data=store.db.query("""
-            SELECT n.step_no,n.green,n.total,w.starts_at,w.ends_at
-            FROM member_progress n LEFT JOIN schedule s ON s.project_id=n.project_id AND s.status='APPROVED'
-            LEFT JOIN step_window w ON w.schedule_id=s.id AND w.step_no=n.step_no
+            SELECT n.step_no,n.green,n.total,coalesce(aw.starts_at,lw.starts_at) AS starts_at,
+                   coalesce(aw.ends_at,lw.ends_at) AS ends_at,(app.id IS NOT NULL) AS has_approved
+            FROM member_progress n
+            LEFT JOIN schedule app ON app.project_id=n.project_id AND app.status='APPROVED'
+            LEFT JOIN step_window aw ON aw.schedule_id=app.id AND aw.step_no=n.step_no
+            LEFT JOIN LATERAL (SELECT id FROM schedule WHERE project_id=n.project_id ORDER BY revision DESC LIMIT 1) latest ON app.id IS NULL
+            LEFT JOIN step_window lw ON lw.schedule_id=latest.id AND lw.step_no=n.step_no
             WHERE n.membership_id=? ORDER BY n.step_no
-            """,(r,i)->state(r.getInt(1),r.getLong(2),r.getLong(3),r.getObject(4,OffsetDateTime.class),r.getObject(5,OffsetDateTime.class),now),m);
+            """,(r,i)->state(r.getInt(1),r.getLong(2),r.getLong(3),r.getObject(4,OffsetDateTime.class),r.getObject(5,OffsetDateTime.class),now,r.getBoolean(6)),m);
         Map<String,Object> out=new LinkedHashMap<>();
         out.put("projectId",p);out.put("scope",m);out.put("formulaStatus",formula);
         out.put("projectProgress",aggregate(data));out.put("steps",data);return out;

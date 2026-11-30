@@ -30,7 +30,10 @@ class OfficeReader implements DocumentExtractor {
         Map.entry("locality","locality"),Map.entry("địa bàn","locality"),Map.entry("aream2","areaM2"),
         Map.entry("diện tích (m²)","areaM2"),Map.entry("diện tích (m2)","areaM2"),Map.entry("diện tích dự kiến thu hồi","areaM2"),Map.entry("landuse","landUse"),
         Map.entry("mục đích sử dụng","landUse"),Map.entry("crops","crops"),Map.entry("hoa màu","crops"),
-        Map.entry("characteristics","characteristics"),Map.entry("đặc điểm","characteristics"));
+        Map.entry("characteristics","characteristics"),Map.entry("đặc điểm","characteristics"),
+        Map.entry("assignedemployee","assignedEmployee"),Map.entry("assignee","assignedEmployee"),
+        Map.entry("nhân viên phụ trách","assignedEmployee"),Map.entry("người phụ trách","assignedEmployee"),
+        Map.entry("phụ trách","assignedEmployee"));
 
     @Override public void check(Path file,String name)throws IOException {
         String ext=name.toLowerCase(Locale.ROOT);
