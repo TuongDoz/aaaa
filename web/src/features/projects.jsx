@@ -8,7 +8,7 @@ import { CreateAccountDialog } from './accounts.jsx';
 import Imports from './imports.jsx';
 import ProjectCitizens from './citizens.jsx';
 
-const outcomes = { GRAY: 'Chưa xong', GREEN: 'Đồng ý', RED: 'Từ chối' };
+const outcomes = { GRAY: 'Chưa xong', GREEN: 'Đồng ý' };
 const tones = { GREEN: 'success', RED: 'danger' };
 const stepLabel = number => 'Bước ' + String(number).padStart(2, '0');
 const initials = name => name?.trim().split(/\s+/).slice(-2).map(part => part[0]).join('').toUpperCase() || 'NV';
@@ -412,11 +412,10 @@ function Citizens({ projectId, employeeId, step, director, onSaved }) {
     </div>
     {saveError && <Feedback>{saveError}</Feedback>}
     <List path={path + params({ employeeId, search: term, status })} refresh={revision} empty="Không có hồ sơ phù hợp trong bước này.">
-      {items => <Table label="Người dân và thửa đất" head={['Người dân', 'Số thửa', 'Diện tích (m²)', 'Tình trạng', 'Lý do từ chối', '']} rows={items.map(person => [
+      {items => <Table label="Người dân và thửa đất" head={['Người dân', 'Số thửa', 'Diện tích (m²)', 'Tình trạng', '']} rows={items.map(person => [
         person.projectCitizenId, <div className="row-title"><strong>{person.fullName}</strong><small>{person.identityKey}</small></div>,
         person.parcelCount, person.totalAreaM2 == null ? 'Chưa xác định' : person.totalAreaM2 + (person.areaIncomplete ? ' (chưa đủ)' : ''),
-        <Badge tone={tones[person.status]}>{outcomes[person.status]}</Badge>,
-        person.status === 'RED' && person.note ? person.note : '',
+        <Badge tone={tones[person.status]}>{outcomes[person.status] ?? person.status}</Badge>,
         director ? null : <div className="row-actions">
           <button type="button" className="text-button" disabled={busyId === person.projectCitizenId}
             onClick={() => approve(person)}>

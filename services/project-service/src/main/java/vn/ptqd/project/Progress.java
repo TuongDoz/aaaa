@@ -93,9 +93,10 @@ class Progress {
             LEFT JOIN step_result r ON r.project_citizen_id=pc.id AND r.step_no=?
             CROSS JOIN LATERAL (SELECT count(*) parcels,sum(area_m2) area,count(*)<>count(area_m2) incomplete FROM parcel z WHERE z.project_citizen_id=pc.id) x
             WHERE a.membership_id=? AND a.ended_at IS NULL AND strpos(lower(c.full_name),lower(?))>0
+              AND NOT EXISTS (SELECT 1 FROM step_result rej WHERE rej.project_citizen_id=pc.id AND rej.step_no<=? AND rej.status='RED')
               AND (?='' OR coalesce(r.status,'GRAY')=?)
             ORDER BY c.full_name,pc.id
-            """,page,size,n,member,search,Objects.toString(status,""),Objects.toString(status,""));
+            """,page,size,n,member,search,n,Objects.toString(status,""),Objects.toString(status,""));
     }
     @GetMapping("/api/v1/projects/{p}/citizens/{pc}/parcels")
     Map<String,Object> parcels(@PathVariable UUID p,@PathVariable UUID pc,@RequestParam int stepNo,@RequestParam(required=false) UUID employeeId){
@@ -117,6 +118,7 @@ class Progress {
         store.one("SELECT id FROM project WHERE id=? FOR UPDATE",p);
         UUID m=store.member(p,actor.id(),false);
         store.one("SELECT id FROM assignment WHERE project_id=? AND project_citizen_id=? AND membership_id=? AND ended_at IS NULL FOR UPDATE",p,pc,m);
+        ApiFailure.require(!Boolean.TRUE.equals(store.db.queryForObject("SELECT exists(SELECT 1 FROM step_result WHERE project_citizen_id=? AND step_no<? AND status='RED')",Boolean.class,pc,n)),409,"COMPULSORY_RECOVERY");
         opened(p,n);
         var previous=store.db.queryForList("SELECT status,note,version FROM step_result WHERE project_citizen_id=? AND step_no=?",pc,n);
         long version=previous.isEmpty()?0:((Number)previous.getFirst().get("version")).longValue();
@@ -154,15 +156,17 @@ class Progress {
         String boundary=inclusive?"<":"<=";
         var events=store.db.queryForList(AT_CUTOFF+"""
             SELECT s.id AS "scheduleId", s.project_id AS "projectId",p.name AS "projectName",w.step_no AS "stepNo",
-                   m.employee_id AS "employeeId",s.scope_key AS scope,count(a.project_citizen_id) AS total,
-                   count(*) FILTER(WHERE o.status='GREEN') AS green,true AS overdue
+                   m.employee_id AS "employeeId",s.scope_key AS scope,
+                   count(a.project_citizen_id) FILTER (WHERE NOT EXISTS(SELECT 1 FROM outcomes rej WHERE rej.project_citizen_id=a.project_citizen_id AND rej.step_no<=w.step_no AND rej.status='RED')) AS total,
+                   count(*) FILTER(WHERE o.status='GREEN' AND NOT EXISTS(SELECT 1 FROM outcomes rej WHERE rej.project_citizen_id=a.project_citizen_id AND rej.step_no<=w.step_no AND rej.status='RED')) AS green,true AS overdue
             FROM schedule s JOIN project p ON p.id=s.project_id JOIN step_window w ON w.schedule_id=s.id
             JOIN population a ON a.project_id=s.project_id JOIN membership m ON m.id=a.membership_id CROSS JOIN bounds b
             LEFT JOIN outcomes o ON o.project_citizen_id=a.project_citizen_id AND o.step_no=w.step_no
             WHERE s.approved_at<=b.cutoff AND (s.superseded_at IS NULL OR s.superseded_at>b.cutoff)
               AND w.ends_at %s b.cutoff
             GROUP BY s.id,p.name,w.step_no,m.employee_id
-            HAVING count(*) FILTER(WHERE o.status='GREEN')*100.0 < count(a.project_citizen_id)*?
+            HAVING count(*) FILTER(WHERE o.status='GREEN' AND NOT EXISTS(SELECT 1 FROM outcomes rej WHERE rej.project_citizen_id=a.project_citizen_id AND rej.step_no<=w.step_no AND rej.status='RED'))*100.0
+                 < count(a.project_citizen_id) FILTER(WHERE NOT EXISTS(SELECT 1 FROM outcomes rej WHERE rej.project_citizen_id=a.project_citizen_id AND rej.step_no<=w.step_no AND rej.status='RED'))*?
             ORDER BY s.id,w.step_no,m.employee_id
             """.formatted(boundary),asOf,target);
         events.forEach(event->event.put("target",target));
@@ -181,8 +185,10 @@ class Progress {
             """,cutoff,cutoff,periodEnd,periodStart);
         for(var p:projects) {
             var data=store.db.query(AT_CUTOFF+"""
-                SELECT w.step_no,count(*) FILTER(WHERE o.status='GREEN') AS green,
-                       count(a.project_citizen_id) AS total,w.starts_at,w.ends_at
+                SELECT w.step_no,
+                       count(*) FILTER(WHERE o.status='GREEN' AND NOT EXISTS(SELECT 1 FROM outcomes rej WHERE rej.project_citizen_id=a.project_citizen_id AND rej.step_no<=w.step_no AND rej.status='RED')) AS green,
+                       count(a.project_citizen_id) FILTER(WHERE NOT EXISTS(SELECT 1 FROM outcomes rej WHERE rej.project_citizen_id=a.project_citizen_id AND rej.step_no<=w.step_no AND rej.status='RED')) AS total,
+                       w.starts_at,w.ends_at
                 FROM step_window w LEFT JOIN population a ON a.project_id=?
                 LEFT JOIN outcomes o ON o.project_citizen_id=a.project_citizen_id AND o.step_no=w.step_no
                 WHERE w.schedule_id=? GROUP BY w.step_no,w.starts_at,w.ends_at ORDER BY w.step_no
@@ -203,6 +209,40 @@ class Progress {
             p.put("unfinished",data.stream().filter(x->!Objects.equals(x.get("green"),x.get("total"))).map(x->Map.of("stepNo",x.get("stepNo"),"remaining",((Number)x.get("total")).longValue()-((Number)x.get("green")).longValue())).toList());
         }
         return Map.of("asOf",cutoff,"periodStart",periodStart,"periodEnd",periodEnd,"formulaVersion",formula,"projects",projects);
+    }
+    @GetMapping("/api/v1/projects/compulsory-recoveries")
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    Map<String,Object> recoveries(@RequestParam(defaultValue="") String search,
+            @RequestParam(required=false) UUID projectId,
+            @RequestParam(defaultValue="0") int page,
+            @RequestParam(defaultValue="20") int size) {
+        Actor actor=Actor.current();
+        boolean director="DIRECTOR".equals(actor.role());
+        if(!director) actor.requireRole("EMPLOYEE");
+        String q=search==null?"":search.strip();
+        return store.page("""
+            SELECT * FROM (
+              SELECT DISTINCT ON (pc.id)
+                     pc.id AS "projectCitizenId",pc.project_id AS "projectId",p.name AS "projectName",p.identity_key AS "projectCode",
+                     m.employee_id AS "employeeId",c.full_name AS "fullName",c.identity_key AS "identityKey",c.address,
+                     r.step_no AS "stepNo",r.note AS reason,r.updated_at AS "rejectedAt",
+                     (SELECT count(*) FROM parcel z WHERE z.project_citizen_id=pc.id) AS "parcelCount",
+                     (SELECT sum(z.area_m2) FROM parcel z WHERE z.project_citizen_id=pc.id) AS "totalAreaM2",
+                     (SELECT string_agg(CASE WHEN z.parcel_no IS NOT NULL AND z.map_sheet IS NOT NULL THEN 'Thửa '||z.parcel_no||', tờ '||z.map_sheet WHEN z.parcel_no IS NOT NULL THEN 'Thửa '||z.parcel_no ELSE '' END,'; ' ORDER BY z.id) FROM parcel z WHERE z.project_citizen_id=pc.id) AS parcels
+              FROM step_result r
+              JOIN project_citizen pc ON pc.id=r.project_citizen_id
+              JOIN project p ON p.id=pc.project_id
+              JOIN project_person c ON c.project_citizen_id=pc.id
+              JOIN assignment a ON a.project_citizen_id=pc.id AND a.ended_at IS NULL
+              JOIN membership m ON m.id=a.membership_id AND m.ended_at IS NULL
+              WHERE r.status='RED'
+                AND (? OR m.employee_id=?)
+                AND (?::uuid IS NULL OR pc.project_id=?::uuid)
+                AND (strpos(lower(c.full_name),lower(?))>0 OR strpos(lower(coalesce(c.identity_key,'')),lower(?))>0 OR strpos(lower(p.name),lower(?))>0)
+              ORDER BY pc.id,r.step_no ASC
+            ) recoveries
+            ORDER BY "rejectedAt" DESC,"fullName","projectCitizenId"
+            """,page,size,director,actor.id(),projectId,projectId,q,q,q);
     }
     @GetMapping("/internal/v1/schedules/decisions")
     Map<String,Object> scheduleDecisions(@RequestParam UUID employeeId) {

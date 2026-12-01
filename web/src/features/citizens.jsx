@@ -1,6 +1,6 @@
 import React, { useReducer, useRef, useState } from 'react';
 import { api, params } from '../api/client.js';
-import { ActionForm, Box, Dialog, Feedback, Field, List, SearchField, Table, useDebounced, useEmployeeNames } from '../components/ui.jsx';
+import { ActionForm, Badge, Box, Dialog, Feedback, Field, List, SearchField, Table, useDebounced, useEmployeeNames } from '../components/ui.jsx';
 
 export default function ProjectCitizens({ projectId, director, onChanged }) {
   const [search, setSearch] = useState('');
@@ -44,10 +44,15 @@ export default function ProjectCitizens({ projectId, director, onChanged }) {
         head={director
           ? ['Họ và tên', 'Mã người dân', 'Địa chỉ', 'Nhân viên phụ trách', 'Bước hoàn thành', '']
           : ['Họ và tên', 'Mã người dân', 'Địa chỉ', 'Bước hoàn thành', '']}
-        rows={items.map(person => director
-          ? [person.projectCitizenId, person.fullName, person.identityKey, person.address, names[person.employeeId] || 'Thành viên dự án', person.completed + '/12', null]
-          : [person.projectCitizenId, person.fullName, person.identityKey, person.address, person.completed + '/12',
-            person.editable ? <button type="button" className="text-button" onClick={() => setEditor(person)}>Chi tiết</button> : null])} />}
+        rows={items.map(person => {
+          const progressCell = person.rejectedStep != null
+            ? <div className="inline"><span>{person.completed + '/12'}</span><Badge tone="danger">{'Cưỡng chế · Bước ' + String(person.rejectedStep).padStart(2, '0')}</Badge></div>
+            : person.completed + '/12';
+          return director
+            ? [person.projectCitizenId, person.fullName, person.identityKey, person.address, names[person.employeeId] || 'Thành viên dự án', progressCell, null]
+            : [person.projectCitizenId, person.fullName, person.identityKey, person.address, progressCell,
+              person.editable ? <button type="button" className="text-button" onClick={() => setEditor(person)}>Chi tiết</button> : null];
+        })} />}
     </List>
     {editor && <Dialog title={editor.projectCitizenId ? 'Chi tiết người dân' : 'Thêm người dân'} onClose={() => setEditor(null)}>
       <ActionForm label="Lưu người dân" run={save}>

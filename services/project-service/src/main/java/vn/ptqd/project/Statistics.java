@@ -25,7 +25,8 @@ class Statistics {
         ), scores AS (
           SELECT m.id,m.employee_id,m.project_id,m.people,m.name,m.joined_at,m.ended_at,m.identity_key,
                  n.step_no,
-                 count(r.project_citizen_id) FILTER (WHERE r.status='GREEN') AS green
+                 count(a.id) FILTER (WHERE NOT EXISTS(SELECT 1 FROM step_result rej WHERE rej.project_citizen_id=a.project_citizen_id AND rej.step_no<=n.step_no AND rej.status='RED')) AS active_people,
+                 count(r.project_citizen_id) FILTER (WHERE r.status='GREEN' AND NOT EXISTS(SELECT 1 FROM step_result rej WHERE rej.project_citizen_id=a.project_citizen_id AND rej.step_no<=n.step_no AND rej.status='RED')) AS green
           FROM members m CROSS JOIN generate_series(1,12) n(step_no)
           LEFT JOIN assignment a ON a.membership_id=m.id AND a.ended_at IS NULL
           LEFT JOIN step_result r ON r.project_citizen_id=a.project_citizen_id AND r.step_no=n.step_no
@@ -44,10 +45,10 @@ class Statistics {
         Actor.current().requireRole("DIRECTOR");
         var data=store.page(MEMBERS.formatted("m.employee_id")+"""
             SELECT x.employee_id AS "employeeId", count(*) AS "projectCount",
-                100.0*sum(x.green)/nullif(sum(x.people)*12,0) AS "completionRate",
+                100.0*sum(x.green)/nullif(sum(x.active_people),0) AS "completionRate",
                 sum(x.green) AS "successfulStepResults",sum(x.people) AS "citizenAssignments",
                 jsonb_agg(jsonb_build_object('projectId',x.project_id,'name',x.name,'identityKey',x.identity_key,'joinedAt',x.joined_at,'endedAt',x.ended_at) ORDER BY x.joined_at,x.project_id)::text as "history"
-            FROM (SELECT id,employee_id,project_id,name,people,identity_key,joined_at,ended_at,sum(green) green FROM scores
+            FROM (SELECT id,employee_id,project_id,name,people,identity_key,joined_at,ended_at,sum(active_people) active_people,sum(green) green FROM scores
                   GROUP BY id,employee_id,project_id,name,people,identity_key,joined_at,ended_at) x
             GROUP BY x.employee_id ORDER BY x.employee_id
             """,page,size,filter(employeeId,from,to));
@@ -61,9 +62,9 @@ class Statistics {
     Map<String,Object> projects(@RequestParam(required=false) UUID projectId,@RequestParam(required=false) LocalDate from,
             @RequestParam(required=false) LocalDate to,@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="20") int size){
         Actor.current().requireRole("DIRECTOR");
-        String progress=formula.equals("COMPLETED_STEPS")?"avg(CASE WHEN people=0 THEN NULL WHEN green=people THEN 100.0 ELSE 0 END)":"avg(100.0*green/nullif(people,0))";
+        String progress=formula.equals("COMPLETED_STEPS")?"avg(CASE WHEN active_people=0 THEN NULL WHEN green=active_people THEN 100.0 ELSE 0 END)":"avg(100.0*green/nullif(active_people,0))";
         var data=store.page(MEMBERS.formatted("m.project_id")+"""
-            , step_totals AS (SELECT project_id,name,step_no,sum(people) people,sum(green) green FROM scores GROUP BY project_id,name,step_no)
+            , step_totals AS (SELECT project_id,name,step_no,sum(active_people) active_people,max(people) people,sum(green) green FROM scores GROUP BY project_id,name,step_no)
             SELECT project_id AS "projectId",name,%s progress,sum(green) AS "successfulStepResults",max(people) population
             FROM step_totals GROUP BY project_id,name ORDER BY name,project_id
             """.formatted(progress),page,size,filter(projectId,from,to));
@@ -73,7 +74,7 @@ class Statistics {
                   SELECT project_citizen_id FROM step_result WHERE status='GREEN' GROUP BY project_citizen_id HAVING count(*)=12
                 ), scores AS (
                   SELECT m.employee_id AS "employeeId", count(a.id) population,count(f.project_citizen_id) AS completed,
-                     100.0*(SELECT coalesce(sum(green),0) FROM member_progress n WHERE n.membership_id=m.id)/nullif(count(a.id)*12,0) AS rate
+                     100.0*(SELECT coalesce(sum(green),0) FROM member_progress n WHERE n.membership_id=m.id)/nullif((SELECT sum(total) FROM member_progress n WHERE n.membership_id=m.id),0) AS rate
                   FROM membership m LEFT JOIN assignment a ON a.membership_id=m.id AND a.ended_at IS NULL
                   LEFT JOIN finished f ON f.project_citizen_id=a.project_citizen_id
                   WHERE m.project_id=? AND m.ended_at IS NULL GROUP BY m.id,m.employee_id

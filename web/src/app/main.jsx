@@ -11,12 +11,13 @@ const Projects = lazy(() => import('../features/projects.jsx'));
 const Schedules = lazy(() => import('../features/schedules.jsx'));
 const Statistics = lazy(() => import('../features/reporting.jsx').then(module => ({ default: module.Statistics })));
 const Notices = lazy(() => import('../features/reporting.jsx').then(module => ({ default: module.Notices })));
+const Recovery = lazy(() => import('../features/recovery.jsx'));
 const navigation = {
-  DIRECTOR: [['projects', 'Theo dõi nhân viên', 'users'], ['statistics', 'Thống kê', 'chart'], ['schedules', 'Lịch chờ duyệt', 'calendar'], ['notices', 'Thông báo và báo cáo', 'bell'], ['accounts', 'Tài khoản', 'shield']],
-  EMPLOYEE: [['projects', 'Dự án của tôi', 'folder'], ['notices', 'Thông báo', 'bell'], ['profile', 'Hồ sơ cá nhân', 'users']],
+  DIRECTOR: [['projects', 'Theo dõi nhân viên', 'users'], ['recovery', 'Thu hồi đất', 'alert'], ['statistics', 'Thống kê', 'chart'], ['schedules', 'Lịch chờ duyệt', 'calendar'], ['notices', 'Thông báo và báo cáo', 'bell'], ['accounts', 'Tài khoản', 'shield']],
+  EMPLOYEE: [['projects', 'Dự án của tôi', 'folder'], ['recovery', 'Thu hồi đất', 'alert'], ['notices', 'Thông báo', 'bell'], ['profile', 'Hồ sơ cá nhân', 'users']],
   ADMIN: [['accounts', 'Quản lý tài khoản', 'shield']],
 };
-const pages = { accounts: Accounts, profile: Profile, projects: Projects, statistics: Statistics, schedules: Schedules, notices: Notices };
+const pages = { accounts: Accounts, profile: Profile, projects: Projects, recovery: Recovery, statistics: Statistics, schedules: Schedules, notices: Notices };
 const currentTime = new Intl.DateTimeFormat('vi-VN', {
   dateStyle: 'long', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh',
 });
