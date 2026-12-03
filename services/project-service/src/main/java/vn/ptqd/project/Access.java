@@ -42,7 +42,8 @@ class Access {
             @Value("${ptqd.drs-key}") String drs, @Value("${ptqd.auth-key}") String auth) throws Exception {
         return http.csrf(c->c.disable()).formLogin(c->c.disable()).httpBasic(c->c.disable())
             .sessionManagement(c->c.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-            .authorizeHttpRequests(c->c.requestMatchers("/actuator/health").permitAll().anyRequest().authenticated())
+            .authorizeHttpRequests(c->c.dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
+                .requestMatchers("/actuator/health").permitAll().anyRequest().authenticated())
             .addFilterBefore(new OncePerRequestFilter() {
                 protected void doFilterInternal(HttpServletRequest req,HttpServletResponse res,FilterChain chain) throws IOException,ServletException {
                     String rid=req.getHeader("X-Request-Id");

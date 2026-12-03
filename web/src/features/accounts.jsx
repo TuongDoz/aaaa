@@ -1,23 +1,26 @@
-import React, { useReducer, useState } from 'react';
+import React, { useReducer, useRef, useState } from 'react';
 import { api, params, setSession } from '../api/client.js';
 import { ActionForm, Badge, Box, Dialog, Feedback, Field, List, Loading, SearchField, Table, Title, roles,
   useDebounced, useDetail } from '../components/ui.jsx';
 import { Icon } from '../components/icons.jsx';
 
 export default function Accounts({ user }) {
-  const [revision, reload] = useReducer(value => value + 1, 0);
   const [search, setSearch] = useState('');
   const [role, setRole] = useState('');
   const [panel, setPanel] = useState(null);
   const [notice, setNotice] = useState(null);
   const [openingProfile, setOpeningProfile] = useState(false);
+  const listRef = useRef(null);
   const term = useDebounced(search);
   const admin = user.role === 'ADMIN';
 
-  function completed(message) {
+  function completed(message, updatedAccount = null, isNew = false) {
     setPanel(null);
     setNotice({ message });
-    reload();
+    if (updatedAccount && listRef.current) {
+      if (isNew) listRef.current.prependItem(updatedAccount, item => item.id);
+      else listRef.current.updateItems(items => items.map(item => item.id === updatedAccount.id ? { ...item, ...updatedAccount } : item));
+    }
   }
 
   async function openProfile() {
@@ -43,7 +46,7 @@ export default function Accounts({ user }) {
             <option value="">Tất cả vai trò</option><option value="EMPLOYEE">Nhân viên</option><option value="DIRECTOR">Giám đốc</option>
           </select>
         </label></div>}
-        <List path={'/accounts' + params({ search: term, role })} refresh={revision} empty="Không có tài khoản phù hợp.">
+        <List listRef={listRef} path={'/accounts' + params({ search: term, role })} empty="Không có tài khoản phù hợp.">
           {items => <Table label="Danh sách tài khoản" head={['Tài khoản', 'Vai trò', 'Trạng thái', '']} rows={items.map(account => [
             account.id, <div className="row-title"><strong>{account.fullName}</strong><small>{account.username}</small></div>,
             roles[account.role] ?? account.role,
@@ -53,7 +56,7 @@ export default function Accounts({ user }) {
         </List>
       </Box>
     </div>
-    {panel?.create && <CreateAccountDialog admin={admin} onClose={() => setPanel(null)} onCreated={() => completed('Đã lưu. Tài khoản đã được tạo.')} />}
+    {panel?.create && <CreateAccountDialog admin={admin} onClose={() => setPanel(null)} onCreated={created => completed('Đã lưu. Tài khoản đã được tạo.', created, true)} />}
     {panel?.account && <AccountDialog account={panel.account} user={user} close={() => setPanel(null)} completed={completed} />}
   </>;
 }
@@ -75,8 +78,15 @@ export function CreateAccountDialog({ admin = false, onClose, onCreated }) {
   return <Dialog title="Cấp tài khoản" onClose={onClose}>
     <ActionForm label="Tạo tài khoản" icon="plus" run={async body => {
       if (passwordError) { setTouched(true); return false; }
-      await api('/accounts', { method: 'POST', body });
-      onCreated();
+      const created = await api('/accounts', { method: 'POST', body });
+      onCreated(created ? {
+        id: created.id,
+        username: created.username ?? body.username?.trim(),
+        fullName: created.fullName ?? body.fullName?.trim(),
+        role: created.role ?? body.role,
+        active: created.active ?? true,
+        version: created.version ?? 1,
+      } : null);
     }}>
       <Field label="Tên đăng nhập" name="username" required />
       <Field label="Họ tên" name="fullName" required />
@@ -101,8 +111,14 @@ function AccountDialog({ account, user, close, completed }) {
     <div className="inline"><Badge tone="info">{roles[account.role]}</Badge>
       <Badge tone={account.active ? 'success' : 'neutral'}>{account.active ? 'Hoạt động' : 'Vô hiệu hóa'}</Badge></div>
     <ActionForm label="Lưu hồ sơ" icon="check" run={async body => {
-      await api(path, { method: 'PATCH', body: { ...body, version: account.version } });
-      completed('Đã cập nhật hồ sơ.');
+      const updated = await api(path, { method: 'PATCH', body: { ...body, version: account.version } });
+      completed('Đã cập nhật hồ sơ.', {
+        ...account,
+        fullName: body.fullName?.trim() ?? account.fullName,
+        email: body.email?.trim() || null,
+        phone: body.phone?.trim() || null,
+        version: updated?.version ?? (account.version + 1),
+      });
     }}>
       <Field label="Họ tên" name="fullName" defaultValue={account.fullName} required />
       <div className="grid">
@@ -113,8 +129,8 @@ function AccountDialog({ account, user, close, completed }) {
     <div className="form-divider">
       <ActionForm label="Đặt lại mật khẩu" variant="secondary" run={async body => {
         if (passwordError) { setTouched(true); return false; }
-        await api(path + '/reset-password', { method: 'POST', body: { ...body, version: account.version } });
-        completed('Đã đặt lại mật khẩu.');
+        const res = await api(path + '/reset-password', { method: 'POST', body: { ...body, version: account.version } });
+        completed('Đã đặt lại mật khẩu.', { ...account, version: res?.version ?? (account.version + 1) });
       }}>
         <Field label="Mật khẩu mới" name="newPassword" type="password" autoComplete="new-password"
           value={newPassword} onChange={event => setNewPassword(event.target.value)} onBlur={() => setTouched(true)}
@@ -127,8 +143,8 @@ function AccountDialog({ account, user, close, completed }) {
         <p>Tài khoản sẽ mất quyền đăng nhập. Nhân viên cần chuyển giao phần việc còn dở trước khi vô hiệu hóa.</p>
         <div className="review-actions">
           <ActionForm label="Xác nhận vô hiệu hóa" variant="danger-button" run={async () => {
-            await api(path + '/status', { method: 'PATCH', body: { active: false, version: account.version } });
-            completed('Đã vô hiệu hóa tài khoản.');
+            const res = await api(path + '/status', { method: 'PATCH', body: { active: false, version: account.version } });
+            completed('Đã vô hiệu hóa tài khoản.', { ...account, active: false, version: res?.version ?? (account.version + 1) });
           }} />
           <button type="button" onClick={() => setDeactivating(false)}>Hủy</button>
         </div>

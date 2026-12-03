@@ -10,7 +10,7 @@ const BASE = (process.env.PTQD_BASE_URL || 'http://127.0.0.1:8080') + '/api/v1';
 
 function loadConfig() {
     try {
-        return JSON.parse(readFileSync(join(ROOT, 'work/local/settings.json'), 'utf8'));
+        return JSON.parse(readFileSync(join(ROOT, 'work/local/settings.json'), 'utf8').replace(/^\uFEFF/, ''));
     } catch {
         return {};
     }

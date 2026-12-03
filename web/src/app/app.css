@@ -237,6 +237,12 @@
   .row-actions { display:inline-flex; flex-wrap:nowrap; gap:8px; align-items:center; white-space:nowrap; }
   .upload-area { padding:16px; border:1px dashed #91a8cd; border-radius:12px; background:#f4f8ff; }
   .upload-area .field { max-width:620px; }
+  .inspect-panel { display:grid; gap:14px; padding:14px; border:1px solid var(--line); border-radius:12px; background:var(--surface); }
+  .inspect-sheet { display:grid; gap:12px; padding:12px; border:1px solid var(--line); border-radius:10px; background:#fafcff; }
+  .inspect-sheet-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; }
+  .inspect-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,195px),1fr)); gap:10px; }
+  .inspect-options { display:flex; flex-wrap:wrap; gap:8px 18px; align-items:center; padding:10px 12px; background:#f4f7fc; border-radius:9px; border:1px solid var(--line); }
+  .badge-row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:4px; }
   .form-divider { padding-top:17px; border-top:1px solid var(--line); }
   .detail-block { border-left:3px solid #9bb8ec; background:#f6f9ff; padding:12px 14px; border-radius:0 8px 8px 0; }
   .range-form fieldset { display:flex; align-items:flex-end; flex-wrap:wrap; }

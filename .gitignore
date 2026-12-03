@@ -2,6 +2,8 @@ work/
 **/target/
 web/node_modules/
 web/dist/
+.vite/
+__pycache__/
 .env
 *.log
 .pgpass

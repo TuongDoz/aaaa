@@ -12,6 +12,8 @@ import java.util.*;
 import java.io.*;
 import java.nio.file.*;
 import java.security.*;
+import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import static vn.ptqd.drs.Remote.error;
 
 @Service
@@ -41,13 +43,40 @@ class Imports {
     static String sha(byte[] bytes){
         try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));}catch(NoSuchAlgorithmException e){throw new IllegalStateException(e);}
     }
-    @Transactional(rollbackFor=Exception.class)
-    public Map<String,Object> upload(String bearer,UUID p,String k,MultipartFile upload)throws IOException {
-        key(k); var actor=remote.actor(bearer,"EMPLOYEE");remote.membership(p,actor,bearer);
-        if(upload.isEmpty() || upload.getSize()>8L*1024*1024)throw error(413,"Kích thước tệp không hợp lệ");
+    private ImportOptions parseOptions(String optionsJson){
+        if(optionsJson==null || optionsJson.isBlank()) return ImportOptions.defaults();
+        return jobs.parse(optionsJson,ImportOptions.class);
+    }
+    private String validateFileName(MultipartFile upload){
+        if(upload==null || upload.isEmpty() || upload.getSize()>8L*1024*1024)throw error(413,"Kích thước tệp không hợp lệ");
         String name=Objects.requireNonNullElse(upload.getOriginalFilename(),"").replace('\\','/');
         name=name.substring(name.lastIndexOf('/')+1);
         if(name.isBlank() || name.length()>200 || name.chars().anyMatch(Character::isISOControl))throw error(400,"Tên tệp không hợp lệ");
+        return name;
+    }
+    public ImportInspection inspect(String bearer,UUID p,MultipartFile upload,String optionsJson)throws IOException {
+        var actor=remote.actor(bearer,"EMPLOYEE");
+        remote.membership(p,actor,bearer);
+        String name=validateFileName(upload);
+        ImportOptions opts=parseOptions(optionsJson);
+        String suffix=name.contains(".")?name.substring(name.lastIndexOf('.')):"";
+        Path tmp=Files.createTempFile("ptqd-inspect-",suffix);
+        try {
+            Files.write(tmp,upload.getBytes());
+            return office.inspect(tmp,name,opts);
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+    }
+    @Transactional(rollbackFor=Exception.class)
+    public Map<String,Object> upload(String bearer,UUID p,String k,MultipartFile upload)throws IOException {
+        return this.upload(bearer,p,k,upload,null);
+    }
+    @Transactional(rollbackFor=Exception.class)
+    public Map<String,Object> upload(String bearer,UUID p,String k,MultipartFile upload,String optionsJson)throws IOException {
+        key(k); var actor=remote.actor(bearer,"EMPLOYEE");remote.membership(p,actor,bearer);
+        String name=validateFileName(upload);
+        ImportOptions opts=optionsJson==null || optionsJson.isBlank()?null:parseOptions(optionsJson);
         byte[] contents=upload.getBytes();String hash=sha(contents);UUID id=UUID.randomUUID();
         int inserted=db.update("""
                 insert into import_batch(id,project_id,owner_id,file_ref,file_hash,original_name,upload_key,status)
@@ -69,7 +98,10 @@ class Imports {
         });
         Files.write(file,contents,StandardOpenOption.CREATE_NEW);
         office.check(file,name);
-        jobs.add("extract/"+id,"EXTRACT",Map.of("batchId",id));
+        Map<String,Object> jobPayload=new LinkedHashMap<>();
+        jobPayload.put("batchId",id);
+        if(opts!=null) jobPayload.put("options",opts);
+        jobs.add("extract/"+id,"EXTRACT",jobPayload);
         return view(find(id,false));
     }
     Map<String,Object> list(String bearer, UUID project, int page, int size) {
@@ -177,8 +209,34 @@ class Imports {
         db.update("update import_batch set status='CONFIRMING',last_error=null,updated_at=now() where id=?",id);
         jobs.add(jkey,"COMMIT",body);return view(find(id,false));
     }
+    Runnable extract(JsonNode payload)throws IOException{
+        UUID id=UUID.fromString(payload.path("batchId").asText());
+        ImportOptions opts=payload.hasNonNull("options")?jobs.convert(payload.get("options"),ImportOptions.class):ImportOptions.defaults();
+        return extract(id,opts);
+    }
     Runnable extract(UUID id)throws IOException{
-        var b=find(id,false);var drafts=office.read(files.resolve(b.fileRef.toString()),b.name);
+        return extract(id,ImportOptions.defaults());
+    }
+    private static String normalizeOwnerKey(String value){
+        if(value==null) return "";
+        return Normalizer.normalize(value,Normalizer.Form.NFC).replaceAll("\\s+"," ").strip().toLowerCase(Locale.ROOT);
+    }
+    private Runnable extract(UUID id,ImportOptions opts)throws IOException{
+        var b=find(id,false);var drafts=office.read(files.resolve(b.fileRef.toString()),b.name,opts);
+        Map<String,Set<String>> addressesByName=new HashMap<>();
+        if(opts.groupOwnersEnabled()){
+            for(var d:drafts){
+                var v=d.values();
+                String code=v.get("identityKey");
+                if(code!=null && !code.isBlank()) continue;
+                if("true".equals(v.get("_publicLand"))) continue;
+                String name=normalizeOwnerKey(v.get("fullName"));
+                String addr=normalizeOwnerKey(v.get("address"));
+                if(!name.isEmpty() && !addr.isEmpty()){
+                    addressesByName.computeIfAbsent(name,ignored->new HashSet<>()).add(addr);
+                }
+            }
+        }
         return ()->{
             int n=0;
             for(var d:drafts){
@@ -186,7 +244,22 @@ class Imports {
                 var values=new LinkedHashMap<>(d.values());
                 String code=values.get("identityKey");
                 if(code==null || code.isBlank()){
-                    values.put("identityKey","HS-"+rowId.toString().substring(0,8).toUpperCase(Locale.ROOT));
+                    String name=normalizeOwnerKey(values.get("fullName"));
+                    String addr=normalizeOwnerKey(values.get("address"));
+                    if(opts.groupOwnersEnabled() && !name.isEmpty() && !"true".equals(values.get("_publicLand"))){
+                        Set<String> knownAddrs=addressesByName.getOrDefault(name,Set.of());
+                        if(knownAddrs.size()<=1){
+                            String sig=id+"|"+name;
+                            values.put("identityKey","HS-"+sha(sig.getBytes(StandardCharsets.UTF_8)).substring(0,8).toUpperCase(Locale.ROOT));
+                        } else if(!addr.isEmpty()){
+                            String sig=id+"|"+name+"|"+addr;
+                            values.put("identityKey","HS-"+sha(sig.getBytes(StandardCharsets.UTF_8)).substring(0,8).toUpperCase(Locale.ROOT));
+                        } else {
+                            values.put("identityKey","HS-"+rowId.toString().substring(0,8).toUpperCase(Locale.ROOT));
+                        }
+                    } else {
+                        values.put("identityKey","HS-"+rowId.toString().substring(0,8).toUpperCase(Locale.ROOT));
+                    }
                 }
                 db.update("""
                     insert into import_row(id,batch_id,row_no,source_locator,raw_data,draft_data)

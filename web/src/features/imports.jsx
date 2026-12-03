@@ -1,14 +1,37 @@
 import React, { useEffect, useReducer, useRef, useState } from 'react';
 import { api, current } from '../api/client.js';
-import { ActionForm, Badge, Box, Dialog, Feedback, Field, List, Loading, Table, useDetail } from '../components/ui.jsx';
+import { ActionForm, Badge, Box, Dialog, Feedback, Field, List, Loading, Segments, Table, useDetail } from '../components/ui.jsx';
 import { Icon } from '../components/icons.jsx';
 
 const fields = {
   fullName: 'Họ và tên', address: 'Địa chỉ', assignedEmployee: 'Nhân viên phụ trách',
   identityKey: 'Mã người dân nội bộ', projectName: 'Dự án thực hiện', processingStatus: 'Trạng thái xử lý',
   locality: 'Địa bàn thửa', mapSheet: 'Tờ bản đồ', parcelNo: 'Số hiệu thửa đất', areaM2: 'Diện tích (m²)',
-  landUse: 'Mục đích sử dụng', crops: 'Hoa màu', characteristics: 'Đặc điểm / Văn bản',
+  totalAreaM2: 'Tổng diện tích thửa (m²)', remainingAreaM2: 'Diện tích còn lại (m²)',
+  landUse: 'Mục đích / Loại đất', crops: 'Hoa màu / Tài sản', characteristics: 'Đặc điểm / Văn bản',
 };
+const mappingTargets = [
+  ['fullName', 'Họ và tên chủ sử dụng'],
+  ['parcelNo', 'Số thửa đất'],
+  ['mapSheet', 'Tờ bản đồ / Trích đo'],
+  ['areaM2', 'Diện tích dự kiến thu hồi (m²)'],
+  ['totalAreaM2', 'Tổng diện tích thửa (m²)'],
+  ['remainingAreaM2', 'Diện tích còn lại (m²)'],
+  ['landUse', 'Loại đất / Mục đích'],
+  ['address', 'Địa chỉ (thôn/xóm)'],
+  ['locality', 'Địa bàn'],
+  ['characteristics', 'Ghi chú / Văn bản'],
+  ['crops', 'Hoa màu / Kiểm đếm'],
+  ['identityKey', 'Mã hồ sơ / Mã dân'],
+];
+const profileOptions = [
+  ['AUTO', 'Tự động nhận diện'],
+  ['PARCEL_SURVEY', 'Bảng thống kê thửa đất / trích đo'],
+  ['OWNER_SUMMARY', 'Bảng tổng hợp theo chủ sử dụng'],
+  ['ASSET_INVENTORY', 'Danh sách kiểm đếm tài sản, hoa màu'],
+  ['WORKING_MINUTE', 'Biên bản làm việc / rà soát quy chủ'],
+  ['GENERIC_TABLE', 'Bảng dữ liệu chung'],
+];
 const statuses = {
   QUEUED: ['Đang chờ đọc', 'neutral'], PROCESSING: ['Đang đọc', 'info'], REVIEW: ['Chờ kiểm tra', 'warning'],
   CONFIRMING: ['Đang xác nhận', 'info'], CONFIRMED: ['Đã xác nhận', 'success'], FAILED: ['Có lỗi', 'danger'],
@@ -22,9 +45,75 @@ const issueMessages = {
   INVALID_AREA: 'Diện tích chưa hợp lệ.',
   MISSING_SOURCE: 'Dòng này thiếu vị trí nguồn.',
 };
+const warningBadges = {
+  PUBLIC_LAND: ['Đất công / UBND xã', 'info'],
+  PARENT_CHILD_INHERITED: ['Kế thừa cha–con', 'neutral'],
+  CO_OWNER_SPLIT: ['Tách đồng sử dụng', 'warning'],
+  NEGATIVE_AREA: ['Diện tích âm', 'danger'],
+  AREA_EXCEEDS_TOTAL: ['DT thu hồi > Tổng DT', 'warning'],
+  POSSIBLE_ROW_SHIFT: ['Nghi lệch dòng gốc', 'danger'],
+};
+const PRESET_PREFIX = 'ptqd:import-preset:';
 const pending = status => ['QUEUED', 'PROCESSING', 'CONFIRMING'].includes(status);
 const issueLabel = code => issueMessages[code] ?? (code?.startsWith('MISSING_') ? 'Thiếu ' + (fields[code.slice(8)] ?? 'trường bắt buộc') : code);
 const printable = value => typeof value === 'object' && value !== null ? Object.values(value).join(' · ') : value;
+
+function defaultOptions() {
+  return {
+    decodeTcvn3: null,
+    inheritParentChild: true,
+    splitCoOwnersPlus: false,
+    publicLandPolicy: 'KEEP',
+    groupMultiParcelOwners: true,
+    excludeProjectPortfolio: true,
+    sheets: [],
+  };
+}
+
+function sheetSignature(sheet) {
+  return (sheet.columns ?? []).map(c => c.label.trim().toLowerCase()).filter(Boolean).join('|');
+}
+
+function loadPreset(sig) {
+  if (!sig) return null;
+  try {
+    const raw = localStorage.getItem(PRESET_PREFIX + sig);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function savePreset(sig, sheetCfg, globalOpts) {
+  if (!sig) return;
+  try {
+    localStorage.setItem(PRESET_PREFIX + sig, JSON.stringify({
+      profile: sheetCfg.profile,
+      headerRowIndex: sheetCfg.headerRowIndex,
+      decodeTcvn3: sheetCfg.decodeTcvn3,
+      columnMap: sheetCfg.columnMap,
+      inheritParentChild: globalOpts.inheritParentChild,
+      splitCoOwnersPlus: globalOpts.splitCoOwnersPlus,
+      publicLandPolicy: globalOpts.publicLandPolicy,
+      groupMultiParcelOwners: globalOpts.groupMultiParcelOwners,
+    }));
+  } catch { /* ignore storage quota */ }
+}
+
+function rowWarnings(row) {
+  const raw = row?.draftData?._warnings ?? '';
+  return String(raw).split(',').map(s => s.trim()).filter(Boolean);
+}
+
+function WarningBadges({ codes }) {
+  if (!codes?.length) return null;
+  return <div className="badge-row">
+    {codes.map(code => {
+      const [label, tone] = warningBadges[code] ?? [code, 'neutral'];
+      return <Badge key={code} tone={tone}>{label}</Badge>;
+    })}
+  </div>;
+}
 
 function ImportStatus({ status }) {
   const [label, tone] = statuses[status] ?? [status, 'neutral'];
@@ -48,7 +137,7 @@ function normalizeAreaInput(text) {
   const raw = text.trim().replace(/\s*m[²2]\s*$/iu, '').trim();
   if (!raw) return '';
   if (raw.includes(',')) return raw.replaceAll('.', '').replace(',', '.');
-  if (/^\d{1,3}(\.\d{3})+$/.test(raw)) return raw.replaceAll('.', '');
+  if (/^-?\d{1,3}(\.\d{3})+$/.test(raw)) return raw.replaceAll('.', '');
   return raw;
 }
 
@@ -122,6 +211,10 @@ function RowDialog({ row, editable, stale, project, user, save, onClose }) {
     projectName: initialProjectName,
     parcelAndSheet: formatParcelAndSheet(row.draftData),
     areaM2: row.draftData?.areaM2 ?? '',
+    landUse: row.draftData?.landUse ?? '',
+    address: row.draftData?.address ?? '',
+    locality: row.draftData?.locality ?? '',
+    crops: row.draftData?.crops ?? '',
     characteristics: row.draftData?.characteristics ?? '',
   }));
   const [busy, setBusy] = useState(false);
@@ -144,6 +237,10 @@ function RowDialog({ row, editable, stale, project, user, save, onClose }) {
     ['projectName', 'Dự án thực hiện'],
     ['parcelAndSheet', 'Số thửa / Tờ bản đồ'],
     ['areaM2', 'Diện tích dự kiến thu hồi'],
+    ['landUse', 'Loại đất / Mục đích'],
+    ['address', 'Địa chỉ'],
+    ['locality', 'Địa bàn / Thôn'],
+    ['crops', 'Hoa màu / Tài sản'],
     ['characteristics', 'Văn bản / Nguồn công khai'],
   ];
 
@@ -154,6 +251,12 @@ function RowDialog({ row, editable, stale, project, user, save, onClose }) {
     setError(null);
     try {
       const parcel = parseParcelAndSheet(values.parcelAndSheet, row.draftData);
+      const areaM2 = normalizeAreaInput(values.areaM2);
+      const filteredWarnings = rowWarnings(row).filter(w => {
+        if (w === 'NEGATIVE_AREA' && areaM2 && Number(areaM2) >= 0) return false;
+        if (w === 'POSSIBLE_ROW_SHIFT' && parcel.parcelNo && values.fullName.trim()) return false;
+        return true;
+      });
       await save({
         identityKey: generatedCode,
         fullName: values.fullName.trim(),
@@ -161,8 +264,13 @@ function RowDialog({ row, editable, stale, project, user, save, onClose }) {
         parcelNo: parcel.parcelNo,
         mapSheet: parcel.mapSheet,
         parcelAndSheet: parcel.parcelAndSheet,
-        areaM2: normalizeAreaInput(values.areaM2),
+        areaM2,
+        landUse: values.landUse.trim(),
+        address: values.address.trim(),
+        locality: values.locality.trim(),
+        crops: values.crops.trim(),
         characteristics: values.characteristics.trim(),
+        _warnings: filteredWarnings.join(','),
       });
     } catch (err) {
       setError(err.message);
@@ -173,6 +281,14 @@ function RowDialog({ row, editable, stale, project, user, save, onClose }) {
 
   return <Dialog title={row.draftData?.fullName || 'Chi tiết người dân'} onClose={onClose}>
     {stale && <Feedback>Lô đã thay đổi. Đóng và mở lại dòng để xem phiên bản mới.</Feedback>}
+    <WarningBadges codes={rowWarnings(row)} />
+    {(row.draftData?.totalAreaM2 || row.draftData?.remainingAreaM2) && <div className="detail-block">
+      <small>
+        {row.draftData?.totalAreaM2 && `Tổng diện tích thửa: ${row.draftData.totalAreaM2} m²`}
+        {row.draftData?.totalAreaM2 && row.draftData?.remainingAreaM2 ? ' · ' : ''}
+        {row.draftData?.remainingAreaM2 && `Diện tích còn lại: ${row.draftData.remainingAreaM2} m²`}
+      </small>
+    </div>}
     <form className="detail-edit-form" onSubmit={handleSubmit}>
       <div className="table-scroll">
         <table className="detail-edit-table" aria-label="Chi tiết người dân">
@@ -219,16 +335,20 @@ function RowDialog({ row, editable, stale, project, user, save, onClose }) {
 
 function Batch({ id, onChanged, project, user }) {
   const [revision, reload] = useReducer(value => value + 1, 0);
+  const [localRevision, setLocalRevision] = useState(null);
   const [edit, setEdit] = useState(null);
   const [selected, setSelected] = useState([]);
   const [checkResult, setCheckResult] = useState(null);
   const [allRows, setAllRows] = useState([]);
+  const [rowFilter, setRowFilter] = useState('ALL');
   const [mergingKey, setMergingKey] = useState(null);
   const [mergeError, setMergeError] = useState(null);
   const previousStatus = useRef(null);
   const confirmAttempt = useRef(null);
+  const rowListRef = useRef(null);
   const path = '/imports/' + id;
   const { data, error, updating } = useDetail(path, revision);
+  const currentRevision = Math.max(data?.revision ?? 0, localRevision ?? 0);
   const processing = pending(data?.status);
 
   useEffect(() => {
@@ -246,6 +366,7 @@ function Batch({ id, onChanged, project, user }) {
   useEffect(() => {
     setSelected([]);
     setCheckResult(null);
+    setLocalRevision(null);
   }, [data?.revision]);
 
   useEffect(() => {
@@ -267,7 +388,7 @@ function Batch({ id, onChanged, project, user }) {
     const unconfirmed = rows.filter(row => !row.confirmed);
     const missingRows = unconfirmed.filter(row => rowMissingFields(row).length > 0);
     const duplicateGroups = findDuplicateGroups(rows);
-    const backendValidation = await api(path + '/validate', { method: 'POST', body: { revision: data.revision } });
+    const backendValidation = await api(path + '/validate', { method: 'POST', body: { revision: currentRevision } });
     setCheckResult({
       totalChecked: unconfirmed.length,
       missingCount: missingRows.length,
@@ -281,12 +402,19 @@ function Batch({ id, onChanged, project, user }) {
     setMergingKey(group.key);
     setMergeError(null);
     try {
-      await api(path + '/merge', {
+      const merged = await api(path + '/merge', {
         method: 'POST',
-        body: { revision: data.revision, rowIds: group.rows.map(row => row.rowId) },
+        body: { revision: currentRevision, rowIds: group.rows.map(row => row.rowId) },
       });
       setCheckResult(null);
-      changed();
+      if (merged?.revision != null) setLocalRevision(merged.revision);
+      const removedIds = new Set(group.rows.slice(1).map(r => r.rowId));
+      rowListRef.current?.removeItem(r => removedIds.has(r.rowId));
+      setAllRows(prev => prev.filter(r => !removedIds.has(r.rowId)));
+      const refreshedRows = await fetchAllBatchRows(path);
+      setAllRows(refreshedRows);
+      const byId = new Map(refreshedRows.map(r => [r.rowId, r]));
+      rowListRef.current?.updateItems(items => items.map(r => byId.get(r.rowId) ?? r));
     } catch (err) {
       if (err.status === 409) reload();
       setMergeError(err.message);
@@ -295,49 +423,77 @@ function Batch({ id, onChanged, project, user }) {
     }
   }
 
+  const missingCount = allRows.filter(row => !row.confirmed && rowMissingFields(row).length > 0).length;
+  const warningCount = allRows.filter(row => rowWarnings(row).length > 0).length;
+  const publicCount = allRows.filter(row => row.draftData?._publicLand === 'true').length;
+
+  function renderRowsTable(items) {
+    const sourceRows = allRows.length ? allRows : items;
+    const allSelectableIds = sourceRows.filter(row => !row.confirmed).map(row => row.rowId);
+    const allSelected = allSelectableIds.length > 0 && allSelectableIds.every(rowId => selected.includes(rowId));
+    const byId = new Map(items.map(r => [r.rowId, r]));
+    return <Table label="Dữ liệu đã trích xuất"
+      rowClassName={rowId => {
+        const row = byId.get(rowId);
+        return row && !row.confirmed && rowMissingFields(row).length > 0 ? 'row-incomplete' : undefined;
+      }}
+      head={[
+        <label className="check-control"><input aria-label="Chọn tất cả" type="checkbox"
+          disabled={!editable || !allSelectableIds.length} checked={allSelected}
+          onChange={async event => {
+            const checked = event.target.checked;
+            const latestRows = allRows.length ? allRows : await fetchAllBatchRows(path);
+            if (!allRows.length) setAllRows(latestRows);
+            const targetIds = latestRows.filter(row => !row.confirmed).map(row => row.rowId);
+            setSelected(checked ? targetIds : []);
+          }} /> Chọn</label>,
+        'Họ và tên', 'Số thửa / Tờ bản đồ', 'Diện tích dự kiến thu hồi', 'Văn bản / Nguồn công khai', '',
+      ]} rows={items.map(row => [
+        row.rowId,
+        <label className="check-control"><input aria-label={'Chọn ' + (row.draftData?.fullName || row.rowId)} type="checkbox"
+          disabled={!editable || row.confirmed} checked={selected.includes(row.rowId)}
+          onChange={event => setSelected(values => event.target.checked ? [...values, row.rowId] : values.filter(value => value !== row.rowId))} /></label>,
+        <div className="row-title">
+          <strong>{row.draftData?.fullName || 'Chưa có họ tên'}</strong>
+          <small>{[autoIdentityKey(row), row.draftData?.locality || row.draftData?.address, row.draftData?.landUse].filter(Boolean).join(' · ')}</small>
+          <WarningBadges codes={rowWarnings(row)} />
+        </div>,
+        formatParcelAndSheet(row.draftData) || null,
+        row.draftData?.areaM2 ? row.draftData.areaM2 + ' m²' : null,
+        row.draftData?.characteristics || '',
+        <button type="button" className="text-button" onClick={() => setEdit({ row, revision: currentRevision })}>{editable && !row.confirmed ? 'Sửa' : 'Xem chi tiết'}</button>,
+      ])} />;
+  }
+
+  const filteredItems = rowFilter === 'MISSING'
+    ? allRows.filter(row => !row.confirmed && rowMissingFields(row).length > 0)
+    : rowFilter === 'WARNINGS'
+      ? allRows.filter(row => rowWarnings(row).length > 0)
+      : rowFilter === 'PUBLIC'
+        ? allRows.filter(row => row.draftData?._publicLand === 'true')
+        : null;
+
   return <Box title="Dữ liệu đã trích xuất" icon="file" actions={<ImportStatus status={data.status} />}>
     {data.error && <Feedback>{issueLabel(printable(data.error))}</Feedback>}
     {processing && <Loading>Đang xử lý lô tài liệu…</Loading>}
     {editable && <p className="muted">Đối chiếu dữ liệu, sửa các dòng cần thiết rồi chọn những dòng bạn muốn xác nhận.</p>}
-    {rowsVisible && <List key={data.revision} path={path + '/rows'} refresh={revision} empty="Không có dòng nào trong lô này.">
-      {items => {
-        const sourceRows = allRows.length ? allRows : items;
-        const allSelectableIds = sourceRows.filter(row => !row.confirmed).map(row => row.rowId);
-        const allSelected = allSelectableIds.length > 0 && allSelectableIds.every(rowId => selected.includes(rowId));
-        const byId = new Map(items.map(r => [r.rowId, r]));
-        return <Table label="Dữ liệu đã trích xuất"
-          rowClassName={rowId => {
-            const row = byId.get(rowId);
-            return row && !row.confirmed && rowMissingFields(row).length > 0 ? 'row-incomplete' : undefined;
-          }}
-          head={[
-            <label className="check-control"><input aria-label="Chọn tất cả" type="checkbox"
-              disabled={!editable || !allSelectableIds.length} checked={allSelected}
-              onChange={async event => {
-                const checked = event.target.checked;
-                const latestRows = allRows.length ? allRows : await fetchAllBatchRows(path);
-                if (!allRows.length) setAllRows(latestRows);
-                const targetIds = latestRows.filter(row => !row.confirmed).map(row => row.rowId);
-                setSelected(checked ? targetIds : []);
-              }} /> Chọn</label>,
-            'Họ và tên', 'Số thửa / Tờ bản đồ', 'Diện tích dự kiến thu hồi', 'Văn bản / Nguồn công khai', '',
-          ]} rows={items.map(row => [
-            row.rowId,
-            <label className="check-control"><input aria-label={'Chọn ' + (row.draftData?.fullName || row.rowId)} type="checkbox"
-              disabled={!editable || row.confirmed} checked={selected.includes(row.rowId)}
-              onChange={event => setSelected(values => event.target.checked ? [...values, row.rowId] : values.filter(value => value !== row.rowId))} /></label>,
-            <div className="row-title"><strong>{row.draftData?.fullName || 'Chưa có họ tên'}</strong>
-              <small>{autoIdentityKey(row)}</small></div>,
-            formatParcelAndSheet(row.draftData) || null,
-            row.draftData?.areaM2 ? row.draftData.areaM2 + ' m²' : null,
-            row.draftData?.characteristics || '',
-            <button type="button" className="text-button" onClick={() => setEdit({ row, revision: data.revision })}>{editable && !row.confirmed ? 'Sửa' : 'Xem chi tiết'}</button>,
-          ])} />;
-      }}
-    </List>}
-    {edit && <RowDialog row={edit.row} stale={edit.revision !== data.revision} editable={editable && edit.revision === data.revision} project={project} user={user} onClose={() => setEdit(null)} save={async values => {
+    {rowsVisible && allRows.length > 0 && (missingCount > 0 || warningCount > 0 || publicCount > 0) && (
+      <Segments label="Lọc dòng trích xuất" active={rowFilter} onChange={setRowFilter} items={[
+        ['ALL', `Tất cả (${allRows.length})`],
+        ...(missingCount > 0 ? [['MISSING', `Thiếu thông tin (${missingCount})`]] : []),
+        ...(warningCount > 0 ? [['WARNINGS', `Có cảnh báo (${warningCount})`]] : []),
+        ...(publicCount > 0 ? [['PUBLIC', `Đất công (${publicCount})`]] : []),
+      ]} />
+    )}
+    {rowsVisible && (filteredItems
+      ? (filteredItems.length ? renderRowsTable(filteredItems) : <p className="muted">Không có dòng nào khớp bộ lọc này.</p>)
+      : <List listRef={rowListRef} path={path + '/rows'} refresh={revision} empty="Không có dòng nào trong lô này.">
+          {items => renderRowsTable(items)}
+        </List>)}
+    {edit && <RowDialog row={edit.row} stale={edit.revision !== currentRevision} editable={editable && edit.revision === currentRevision} project={project} user={user} onClose={() => setEdit(null)} save={async values => {
+      let updated;
       try {
-        await api(path + '/rows/' + edit.row.rowId, { method: 'PATCH', body: { draftData: { ...edit.row.draftData, ...values }, revision: edit.revision } });
+        updated = await api(path + '/rows/' + edit.row.rowId, { method: 'PATCH', body: { draftData: { ...edit.row.draftData, ...values }, revision: edit.revision } });
       } catch (error) {
         if (error.status === 409) {
           reload();
@@ -345,18 +501,27 @@ function Batch({ id, onChanged, project, user }) {
         }
         throw error;
       }
-      setEdit(null); setCheckResult(null); changed();
+      const nextDraft = updated?.draftData ?? { ...edit.row.draftData, ...values };
+      const targetId = edit.row.rowId;
+      if (updated?.revision != null) setLocalRevision(updated.revision);
+      rowListRef.current?.updateItems(items => items.map(r => r.rowId === targetId
+        ? { ...r, draftData: nextDraft, validation: updated?.validation ?? [] }
+        : r));
+      setAllRows(prev => prev.map(r => r.rowId === targetId
+        ? { ...r, draftData: nextDraft, validation: updated?.validation ?? [] }
+        : r));
+      setEdit(null); setCheckResult(null);
     }} />}
     {editable && <div className="review-actions">
       <ActionForm label="Kiểm tra trùng lặp" variant="secondary" icon="search" run={runDuplicateAndCompletenessCheck} />
       <ActionForm label={'Xác nhận ' + selected.length + ' dòng đã chọn'} disabled={!selected.length} icon="check" run={async () => {
-        const selection = JSON.stringify([data.revision, [...selected].sort()]);
+        const selection = JSON.stringify([currentRevision, [...selected].sort()]);
         if (confirmAttempt.current?.selection !== selection) {
           confirmAttempt.current = { selection, key: crypto.randomUUID() };
         }
         try {
           await api(path + '/confirm', { method: 'POST', headers: { 'Idempotency-Key': confirmAttempt.current.key },
-            body: { revision: data.revision, confirmedRowIds: selected } });
+            body: { revision: currentRevision, confirmedRowIds: selected } });
         } catch (error) {
           if (error.status === 409) changed();
           throw error;
@@ -392,24 +557,293 @@ function Batch({ id, onChanged, project, user }) {
   </Box>;
 }
 
+function InspectWizard({ inspection, options, busy, presetNotice, onChangeOptions, onSavePreset }) {
+  const sheets = inspection?.sheets ?? [];
+  const [activeIdx, setActiveIdx] = useState(0);
+  const currentSheet = sheets[activeIdx] ?? sheets[0];
+  if (!currentSheet) return null;
+
+  const sheetCfg = options.sheets.find(s => s.sheetIndex === currentSheet.sheetIndex) ?? {
+    sheetIndex: currentSheet.sheetIndex,
+    sheetName: currentSheet.sheetName,
+    selected: currentSheet.recommendedSelected,
+    profile: 'AUTO',
+    headerRowIndex: currentSheet.headerRowIndex,
+    decodeTcvn3: currentSheet.tcvn3Detected,
+    columnMap: { ...currentSheet.mapping },
+  };
+
+  function updateSheet(patch) {
+    const nextSheet = { ...sheetCfg, ...patch };
+    const others = options.sheets.filter(s => s.sheetIndex !== currentSheet.sheetIndex);
+    onChangeOptions({ ...options, sheets: [...others, nextSheet] });
+  }
+
+  function updateColMapping(fieldKey, colValue) {
+    const nextMap = { ...(sheetCfg.columnMap ?? currentSheet.mapping ?? {}) };
+    if (colValue === '') {
+      nextMap[fieldKey] = -1;
+    } else {
+      nextMap[fieldKey] = Number(colValue);
+    }
+    updateSheet({ columnMap: nextMap });
+  }
+
+  const effectiveSelected = sheetCfg.selected ?? currentSheet.recommendedSelected;
+  const effectiveDecodeTcvn3 = sheetCfg.decodeTcvn3 ?? currentSheet.tcvn3Detected;
+  const hasAnySelectedSheet = sheets.some(s => {
+    const cfg = options.sheets.find(c => c.sheetIndex === s.sheetIndex);
+    return cfg?.selected ?? s.recommendedSelected;
+  });
+
+  return <div className="inspect-panel" aria-label="Xem trước và ánh xạ cột">
+    <div className="inspect-sheet-head">
+      <div>
+        <strong>Phân tích cấu trúc tệp ({inspection.fileType})</strong>
+        <div><small>Phát hiện {sheets.length} bảng/sheet. Điều chỉnh ánh xạ nếu cần trước khi tải lên trích xuất.</small></div>
+      </div>
+      {busy && <span className="muted"><span className="spinner" aria-hidden="true" /> Đang cập nhật xem trước…</span>}
+    </div>
+    {presetNotice && <Feedback tone="success">{presetNotice}</Feedback>}
+    {!hasAnySelectedSheet && <Feedback>Không có bảng/sheet nào đang được chọn để nhập danh sách người dân (ví dụ: bảng danh mục dự án hoặc bảng tổng hợp). Bạn có thể tích chọn bảng bên dưới nếu muốn nhập thủ công.</Feedback>}
+
+    <div className="inspect-options">
+      <label className="check-control">
+        <input type="checkbox" checked={options.inheritParentChild}
+          onChange={e => onChangeOptions({ ...options, inheritParentChild: e.target.checked })} />
+        Kế thừa dòng cha–con (đồng sử dụng / nhiều thửa)
+      </label>
+      <label className="check-control">
+        <input type="checkbox" checked={options.groupMultiParcelOwners}
+          onChange={e => onChangeOptions({ ...options, groupMultiParcelOwners: e.target.checked })} />
+        Gom nhiều thửa của cùng chủ sử dụng vào 1 hồ sơ
+      </label>
+      <label className="check-control">
+        <input type="checkbox" checked={options.splitCoOwnersPlus}
+          onChange={e => onChangeOptions({ ...options, splitCoOwnersPlus: e.target.checked })} />
+        Tách chủ đồng sử dụng nối bằng dấu &ldquo;+&rdquo;
+      </label>
+      <label className="field">
+        <span>Thửa đất công (UBND xã / DGT / DTL)</span>
+        <select value={options.publicLandPolicy}
+          onChange={e => onChangeOptions({ ...options, publicLandPolicy: e.target.value })}>
+          <option value="KEEP">Giữ lại và gắn nhãn để soát</option>
+          <option value="SKIP">Tự động bỏ qua khi trích xuất</option>
+        </select>
+      </label>
+    </div>
+
+    {sheets.length > 1 && <Segments label="Chọn bảng để cấu hình" active={String(currentSheet.sheetIndex)}
+      onChange={val => setActiveIdx(sheets.findIndex(s => String(s.sheetIndex) === val))}
+      items={sheets.map(s => [String(s.sheetIndex), `${s.sheetName} (${s.stats.totalCandidateRows})`])} />}
+
+    <div className="inspect-sheet">
+      <div className="inspect-sheet-head">
+        <label className="check-control">
+          <input type="checkbox" checked={effectiveSelected}
+            onChange={e => updateSheet({ selected: e.target.checked })} />
+          <strong>Nhập bảng &ldquo;{currentSheet.sheetName}&rdquo;</strong>
+          <Badge tone={effectiveSelected ? 'success' : 'neutral'}>{currentSheet.profileLabel}</Badge>
+        </label>
+        <div className="inline">
+          <label className="check-control">
+            <input type="checkbox" checked={effectiveDecodeTcvn3}
+              onChange={e => updateSheet({ decodeTcvn3: e.target.checked })} />
+            Chuyển mã TCVN3 → Unicode {currentSheet.tcvn3Detected ? '(tự phát hiện)' : ''}
+          </label>
+          <button type="button" onClick={() => onSavePreset(currentSheet, sheetCfg)}>Lưu mẫu ánh xạ</button>
+        </div>
+      </div>
+
+      {currentSheet.sheetWarnings?.length > 0 && <ul className="validation-list">
+        {currentSheet.sheetWarnings.map((w, i) => <li key={i}>{w}</li>)}
+      </ul>}
+
+      <div className="inspect-grid">
+        <label className="field">
+          <span>Mẫu bảng</span>
+          <select value={sheetCfg.profile ?? 'AUTO'} onChange={e => updateSheet({ profile: e.target.value })}>
+            {profileOptions.map(([val, text]) => <option key={val} value={val}>{text}</option>)}
+          </select>
+        </label>
+        <label className="field">
+          <span>Dòng tiêu đề cột (Header)</span>
+          <input type="number" min={1} max={100} value={sheetCfg.headerRowIndex ?? currentSheet.headerRowIndex}
+            onChange={e => {
+              const n = Number(e.target.value);
+              if (Number.isFinite(n) && n >= 1) updateSheet({ headerRowIndex: n });
+            }} />
+        </label>
+        {mappingTargets.map(([key, label]) => {
+          const val = sheetCfg.columnMap?.[key] ?? currentSheet.mapping?.[key];
+          return <label className="field" key={key}>
+            <span>{label}</span>
+            <select value={val == null || val < 0 ? '' : String(val)} onChange={e => updateColMapping(key, e.target.value)}>
+              <option value="">— Không dùng —</option>
+              {(currentSheet.columns ?? []).map(col => (
+                <option key={col.colIndex} value={String(col.colIndex)}>
+                  {col.colLetter}: {col.label || '(trống)'}
+                </option>
+              ))}
+            </select>
+          </label>;
+        })}
+      </div>
+
+      {currentSheet.previewRows?.length > 0 && <div className="table-scroll" tabIndex={0} role="region" aria-label="Xem trước dữ liệu trích xuất">
+        <table>
+          <thead>
+            <tr>
+              <th>Dòng</th>
+              <th>Họ và tên</th>
+              <th>Thửa / Tờ</th>
+              <th>DT thu hồi (m²)</th>
+              <th>Loại đất</th>
+              <th>Địa chỉ / Thôn</th>
+              <th>Cảnh báo</th>
+            </tr>
+          </thead>
+          <tbody>
+            {currentSheet.previewRows.map(pr => <tr key={pr.rowNumber}>
+              <td>{pr.rowNumber}</td>
+              <td>{pr.values?.fullName || '—'}</td>
+              <td>{formatParcelAndSheet(pr.values) || '—'}</td>
+              <td>{pr.values?.areaM2 || '—'}</td>
+              <td>{pr.values?.landUse || '—'}</td>
+              <td>{pr.values?.address || pr.values?.locality || '—'}</td>
+              <td><WarningBadges codes={pr.warnings} /></td>
+            </tr>)}
+          </tbody>
+        </table>
+      </div>}
+    </div>
+  </div>;
+}
+
 export default function Imports({ projectId, project, user }) {
   const [id, setId] = useState(null);
   const [revision, reload] = useReducer(value => value + 1, 0);
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [options, setOptions] = useState(defaultOptions);
+  const [inspection, setInspection] = useState(null);
+  const [inspectBusy, setInspectBusy] = useState(false);
+  const [inspectError, setInspectError] = useState(null);
+  const [presetNotice, setPresetNotice] = useState(null);
   const uploadAttempt = useRef(null);
+  const inspectSeq = useRef(0);
   const path = '/projects/' + projectId + '/imports';
+
+  async function runInspect(file, nextOptions, applyPresets = false) {
+    if (!file) return;
+    const seq = ++inspectSeq.current;
+    setInspectBusy(true);
+    setInspectError(null);
+    try {
+      const form = new FormData();
+      form.set('file', file);
+      if (nextOptions) form.set('options', JSON.stringify(nextOptions));
+      const result = await api(path + '/inspect', { method: 'POST', body: form });
+      if (seq !== inspectSeq.current) return;
+
+      if (applyPresets && result?.sheets?.length) {
+        const matchedSheets = [];
+        let mergedGlobal = { ...nextOptions };
+        let appliedAny = false;
+        for (const sh of result.sheets) {
+          const preset = loadPreset(sheetSignature(sh));
+          if (preset) {
+            appliedAny = true;
+            matchedSheets.push({
+              sheetIndex: sh.sheetIndex,
+              sheetName: sh.sheetName,
+              selected: sh.recommendedSelected,
+              profile: preset.profile ?? 'AUTO',
+              headerRowIndex: preset.headerRowIndex ?? sh.headerRowIndex,
+              decodeTcvn3: preset.decodeTcvn3 ?? sh.tcvn3Detected,
+              columnMap: preset.columnMap ?? sh.mapping,
+            });
+            mergedGlobal = {
+              ...mergedGlobal,
+              inheritParentChild: preset.inheritParentChild ?? mergedGlobal.inheritParentChild,
+              splitCoOwnersPlus: preset.splitCoOwnersPlus ?? mergedGlobal.splitCoOwnersPlus,
+              publicLandPolicy: preset.publicLandPolicy ?? mergedGlobal.publicLandPolicy,
+              groupMultiParcelOwners: preset.groupMultiParcelOwners ?? mergedGlobal.groupMultiParcelOwners,
+            };
+          }
+        }
+        if (appliedAny) {
+          const withPreset = { ...mergedGlobal, sheets: matchedSheets };
+          setOptions(withPreset);
+          setPresetNotice('Đã tự động áp dụng mẫu ánh xạ cột đã lưu cho bảng dữ liệu này.');
+          await runInspect(file, withPreset, false);
+          return;
+        }
+      }
+      setInspection(result);
+    } catch (err) {
+      if (seq === inspectSeq.current) {
+        setInspectError(err.message);
+        setInspection(null);
+      }
+    } finally {
+      if (seq === inspectSeq.current) setInspectBusy(false);
+    }
+  }
+
+  function handleFileChange(event) {
+    const file = event.target.files?.[0] ?? null;
+    const fresh = defaultOptions();
+    setSelectedFile(file);
+    setOptions(fresh);
+    setInspection(null);
+    setInspectError(null);
+    setPresetNotice(null);
+    if (file) {
+      runInspect(file, fresh, true);
+    }
+  }
+
+  function handleOptionsChange(nextOptions) {
+    setOptions(nextOptions);
+    setPresetNotice(null);
+    if (selectedFile) {
+      runInspect(selectedFile, nextOptions, false);
+    }
+  }
+
+  function handleSavePreset(sheet, sheetCfg) {
+    savePreset(sheetSignature(sheet), sheetCfg, options);
+    setPresetNotice(`Đã lưu mẫu ánh xạ cho bảng "${sheet.sheetName}". Lần sau tải file cùng cấu trúc sẽ tự động áp dụng.`);
+  }
+
   return <div className="page-stack">
     <Box title="Nhập tài liệu Word và Excel" icon="upload">
       <ActionForm reset className="upload-area" label="Tải lên và trích xuất" icon="upload" run={async values => {
         const body = new FormData();
         body.set('file', values.file);
-        if (uploadAttempt.current?.file !== values.file || uploadAttempt.current?.projectId !== projectId) {
-          uploadAttempt.current = { file: values.file, projectId, key: crypto.randomUUID() };
+        const optionsJson = inspection ? JSON.stringify(options) : '';
+        if (optionsJson) body.set('options', optionsJson);
+        if (uploadAttempt.current?.file !== values.file
+          || uploadAttempt.current?.projectId !== projectId
+          || uploadAttempt.current?.optionsJson !== optionsJson) {
+          uploadAttempt.current = { file: values.file, projectId, optionsJson, key: crypto.randomUUID() };
         }
         const batch = await api(path, { method: 'POST', body, headers: { 'Idempotency-Key': uploadAttempt.current.key } });
         uploadAttempt.current = null;
+        setSelectedFile(null);
+        setInspection(null);
+        setPresetNotice(null);
         setId(batch.batchId); reload(); return 'Đã nhận tệp. Lô đang được xử lý.';
       }}>
-        <Field label="Tệp Word hoặc Excel" name="file" type="file" accept=".docx,.xlsx" required hint="Hỗ trợ DOCX, XLSX. Dung lượng tối đa 8 MB." />
+        <Field label="Tệp Word hoặc Excel" name="file" type="file" accept=".docx,.xlsx,.xls,.csv" required
+          onChange={handleFileChange}
+          hint="Hỗ trợ XLSX, XLS, DOCX, CSV (kể cả font TCVN3, header nhiều tầng và thửa đồng sử dụng). Tối đa 8 MB." />
+        {inspectError && <Feedback>{inspectError}</Feedback>}
+        {inspectBusy && !inspection && <Loading>Đang phân tích cấu trúc tệp và kiểm tra font chữ…</Loading>}
+        {inspection && <InspectWizard
+          key={selectedFile ? `${selectedFile.name}:${selectedFile.size}:${selectedFile.lastModified}` : inspection.fileName}
+          inspection={inspection} options={options} busy={inspectBusy}
+          presetNotice={presetNotice} onChangeOptions={handleOptionsChange} onSavePreset={handleSavePreset} />}
       </ActionForm>
     </Box>
     {id && <Batch key={id} id={id} project={project} user={user} onChanged={reload} />}

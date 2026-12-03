@@ -21,10 +21,16 @@ class ImportController {
                 @RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="20") int size){
         return imports.list(bearer,p,page,size);
     }
+    @PostMapping("/projects/{p}/imports/inspect")
+    Object inspect(@RequestHeader(value="Authorization",required=false) String bearer,@PathVariable UUID p,
+                   @RequestParam MultipartFile file,@RequestParam(value="options",required=false) String options)throws IOException{
+        return imports.inspect(bearer,p,file,options);
+    }
     @PostMapping("/projects/{p}/imports") @ResponseStatus(HttpStatus.ACCEPTED)
     Object upload(@RequestHeader(value="Authorization",required=false) String bearer,@PathVariable UUID p,
-                  @RequestHeader("Idempotency-Key") String key,@RequestParam MultipartFile file)throws IOException{
-        return imports.upload(bearer,p,key,file);
+                  @RequestHeader("Idempotency-Key") String key,@RequestParam MultipartFile file,
+                  @RequestParam(value="options",required=false) String options)throws IOException{
+        return imports.upload(bearer,p,key,file,options);
     }
     @GetMapping("/imports/{id}")
     Object get(@RequestHeader(value="Authorization",required=false) String bearer,@PathVariable UUID id){return Imports.view(imports.owned(bearer,id,false));}
