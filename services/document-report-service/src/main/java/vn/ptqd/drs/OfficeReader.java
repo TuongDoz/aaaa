@@ -15,6 +15,7 @@ import org.apache.poi.ss.util.CellReference;
 import org.apache.poi.util.RecordFormatException;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.apache.poi.xwpf.usermodel.*;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.*;
@@ -37,6 +38,17 @@ import static vn.ptqd.drs.Remote.error;
 @Component
 class OfficeReader implements DocumentExtractor {
     private static final int MAX_ROWS = 5000, MAX_COLUMNS = 64, MAX_SCAN_COLUMNS = 256;
+    private static final Pattern EXCEL_ERROR_TEXT = Pattern.compile("^#(?:REF!|VALUE!|NAME\\?|N/A|DIV/0!|NUM!|NULL!|ERROR!)$", Pattern.CASE_INSENSITIVE);
+    private final GeminiFieldParser gemini;
+
+    OfficeReader() {
+        this(GeminiFieldParser.disabled());
+    }
+
+    @Autowired
+    OfficeReader(GeminiFieldParser gemini) {
+        this.gemini = gemini == null ? GeminiFieldParser.disabled() : gemini;
+    }
     private static final String HYPERLINK_RELATIONSHIP = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
     private static final String EXTERNAL_LINK_PATH_RELATIONSHIP = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath";
     private static final Pattern PARCEL_AND_SHEET = Pattern.compile("(?iu)^\\s*thửa\\s+(.+?)\\s*,\\s*tờ(?:\\s+bản\\s+đồ)?\\s+(\\S+)\\s*$");
@@ -361,7 +373,20 @@ class OfficeReader implements DocumentExtractor {
         if (type == CellType.FORMULA) {
             if (valueType == CellType.STRING) return cell.getStringCellValue();
             if (valueType == CellType.BOOLEAN) return Boolean.toString(cell.getBooleanCellValue());
-            if (valueType == CellType.ERROR) return "";
+            if (valueType == CellType.ERROR) {
+                try {
+                    return FormulaError.forInt(cell.getErrorCellValue()).getString();
+                } catch (IllegalArgumentException ex) {
+                    return "#ERROR!";
+                }
+            }
+        }
+        if (type == CellType.ERROR) {
+            try {
+                return FormulaError.forInt(cell.getErrorCellValue()).getString();
+            } catch (IllegalArgumentException ex) {
+                return "#ERROR!";
+            }
         }
         return fmt.formatCellValue(cell);
     }
@@ -562,7 +587,10 @@ class OfficeReader implements DocumentExtractor {
 
         List<ExtractedRow> extracted = (isPortfolio || isSummary)
             ? List.of()
-            : extractDataRows(rows, rawTable.locators(), rawTable.mergedRegions(), header, profile, opts);
+            : extractDataRows(rows, rawTable.locators(), rawTable.mergedRegions(), header, profile, opts, decodeTcvn3);
+        if (!extracted.isEmpty()) {
+            extracted = enrichWithGemini(extracted, rawTable.name(), header, previewMode);
+        }
 
         boolean recommendedSelected = !(isPortfolio && opts.excludePortfolioEnabled()) && !isSummary
             && !extracted.isEmpty()
@@ -702,6 +730,37 @@ class OfficeReader implements DocumentExtractor {
         }
 
         Map<String, Integer> fieldToCol = resolveColumnMapping(flattened, cfg);
+        String initialProfile = detectProfile(flattened, fieldToCol, preamble);
+        boolean isWordParagraphTable = flattened.size() == 1 && "text".equalsIgnoreCase(flattened.getFirst());
+        boolean skipAiMapping = "PROJECT_PORTFOLIO".equals(initialProfile) || "SUMMARY_ONLY".equals(initialProfile);
+        if (!isWordParagraphTable && !skipAiMapping && gemini.isConfigured()) {
+            boolean needsAiMapping = !fieldToCol.containsKey("fullName")
+                || !fieldToCol.containsKey("parcelNo")
+                || !fieldToCol.containsKey("mapSheet")
+                || !fieldToCol.containsKey("areaM2");
+            boolean hasUnmappedHeader = false;
+            for (int c = 0; c < flattened.size(); c++) {
+                if (!flattened.get(c).isBlank() && !fieldToCol.containsValue(c)) {
+                    hasUnmappedHeader = true;
+                    break;
+                }
+            }
+            if (needsAiMapping && hasUnmappedHeader) {
+                List<List<String>> samples = new ArrayList<>();
+                for (int r = dataStart; r < rows.size() && samples.size() < 3; r++) {
+                    if (!isBlankRow(rows.get(r)) && !isLetterGuideRow(rows.get(r))) {
+                        samples.add(rows.get(r));
+                    }
+                }
+                Map<String, Integer> aiMapped = gemini.suggestColumnMapping(flattened, samples, fieldToCol);
+                for (var entry : aiMapped.entrySet()) {
+                    if (cfg != null && cfg.columnMap() != null && Integer.valueOf(-1).equals(cfg.columnMap().get(entry.getKey()))) {
+                        continue;
+                    }
+                    fieldToCol.putIfAbsent(entry.getKey(), entry.getValue());
+                }
+            }
+        }
         List<String> mappedFields = new ArrayList<>(Collections.nCopies(maxCols, null));
         for (var entry : fieldToCol.entrySet()) {
             int col = entry.getValue();
@@ -946,7 +1005,8 @@ class OfficeReader implements DocumentExtractor {
             List<CellRangeAddress> merged,
             ParsedHeader header,
             String profile,
-            ImportOptions opts) {
+            ImportOptions opts,
+            boolean decodeTcvn3) {
         List<ExtractedRow> result = new ArrayList<>();
         Map<String, Integer> colMap = header.fieldToCol();
         Integer nameColIdx = colMap.get("fullName");
@@ -1093,13 +1153,19 @@ class OfficeReader implements DocumentExtractor {
                 continue;
             }
             if ("GENERIC_TABLE".equals(profile) && header.labels().size() == 1 && "text".equalsIgnoreCase(header.labels().getFirst())) {
-                // Single-column Word paragraphs fallback
+                // Single-column Word paragraphs fallback (enriched by Gemini or flagged if unavailable)
                 Map<String, String> raw = new LinkedHashMap<>(), src = new LinkedHashMap<>(), draft = new LinkedHashMap<>();
                 String val = cellAt(row, 0);
                 raw.put("column1", val);
                 raw.put("column1Header", "text");
                 src.put("column1", cellAt(loc, 0));
-                result.add(new ExtractedRow(new Draft(src, raw, draft), r + 1, List.of(), false, false, false));
+                List<String> pWarnings = new ArrayList<>();
+                if (hasUnreadableText(val)) {
+                    pWarnings.add("UNREADABLE");
+                    draft.put("_issueDetails", "Đoạn văn bản chứa ký tự lỗi hoặc không đọc được.");
+                }
+                if (!pWarnings.isEmpty()) draft.put("_warnings", String.join(",", pWarnings));
+                result.add(new ExtractedRow(new Draft(src, raw, draft), r + 1, pWarnings, false, false, false));
                 continue;
             }
 
@@ -1137,9 +1203,27 @@ class OfficeReader implements DocumentExtractor {
                     rowWarnings.add("POSSIBLE_ROW_SHIFT");
                 }
 
+                List<String> issueDetails = new ArrayList<>();
                 String parsedArea = parseAreaNumber(rawArea);
+                if (!rawArea.isEmpty() && parsedArea.isEmpty()) {
+                    // Keep exact unformatted text instead of erasing or altering
+                    parsedArea = rawArea;
+                    String code = hasUnreadableText(rawArea) ? "UNREADABLE" : "INVALID_FORMAT";
+                    rowWarnings.add(code);
+                    issueDetails.add("Sai định dạng Diện tích thu hồi: \"" + rawArea + "\"");
+                }
                 String parsedTotalArea = parseAreaNumber(rawTotalArea);
+                if (!rawTotalArea.isEmpty() && parsedTotalArea.isEmpty()) {
+                    parsedTotalArea = rawTotalArea;
+                    rowWarnings.add(hasUnreadableText(rawTotalArea) ? "UNREADABLE" : "INVALID_FORMAT");
+                    issueDetails.add("Sai định dạng Tổng diện tích: \"" + rawTotalArea + "\"");
+                }
                 String parsedRemaining = parseAreaNumber(rawRemainingArea);
+                if (!rawRemainingArea.isEmpty() && parsedRemaining.isEmpty()) {
+                    parsedRemaining = rawRemainingArea;
+                    rowWarnings.add(hasUnreadableText(rawRemainingArea) ? "UNREADABLE" : "INVALID_FORMAT");
+                    issueDetails.add("Sai định dạng Diện tích còn lại: \"" + rawRemainingArea + "\"");
+                }
                 if (isNegativeNumber(parsedArea) || isNegativeNumber(parsedRemaining)) {
                     rowWarnings.add("NEGATIVE_AREA");
                 }
@@ -1159,6 +1243,28 @@ class OfficeReader implements DocumentExtractor {
                     raw.put(key, cellVal);
                     raw.put(key + "Header", c < header.labels().size() ? header.labels().get(c) : "");
                     src.put(key, c < loc.size() ? loc.get(c) : "");
+                    if (!cellVal.isBlank() && (hasUnreadableText(cellVal) || (!decodeTcvn3 && Tcvn3Converter.containsStrongMarker(cellVal)))) {
+                        rowWarnings.add("UNREADABLE");
+                        String colLabel = c < header.labels().size() && !header.labels().get(c).isBlank() ? header.labels().get(c) : key;
+                        issueDetails.add("Không đọc được tại cột [" + colLabel + "]: \"" + cellVal + "\"");
+                    }
+                }
+
+                if (!isPublic && colMap.containsKey("fullName") && ownerName.isEmpty()) {
+                    rowWarnings.add("NOT_FOUND");
+                    issueDetails.add("Không tìm thấy Họ và tên");
+                }
+                if ((colMap.containsKey("parcelNo") || colMap.containsKey("parcelAndSheet")) && parcelNo.isEmpty()) {
+                    rowWarnings.add("NOT_FOUND");
+                    issueDetails.add("Không tìm thấy Số thửa");
+                }
+                if ((colMap.containsKey("mapSheet") || colMap.containsKey("parcelAndSheet")) && mapSheet.isEmpty()) {
+                    rowWarnings.add("NOT_FOUND");
+                    issueDetails.add("Không tìm thấy Tờ bản đồ");
+                }
+                if (colMap.containsKey("areaM2") && rawArea.isEmpty()) {
+                    rowWarnings.add("NOT_FOUND");
+                    issueDetails.add("Không tìm thấy Diện tích thu hồi");
                 }
 
                 putIfNonBlank(draft, src, "identityKey", identityKey, loc, colMap.get("identityKey"));
@@ -1197,9 +1303,11 @@ class OfficeReader implements DocumentExtractor {
                     src.put("locality", firstLocator(loc, localityFallbackCol, colMap.get("characteristics"), 0));
                 }
                 if (isPublic) draft.put("_publicLand", "true");
-                if (!rowWarnings.isEmpty()) draft.put("_warnings", String.join(",", rowWarnings));
+                List<String> uniqueWarnings = new ArrayList<>(new LinkedHashSet<>(rowWarnings));
+                if (!uniqueWarnings.isEmpty()) draft.put("_warnings", String.join(",", uniqueWarnings));
+                if (!issueDetails.isEmpty()) draft.put("_issueDetails", String.join(" | ", new LinkedHashSet<>(issueDetails)));
 
-                result.add(new ExtractedRow(new Draft(src, raw, draft), r + 1, rowWarnings, isPublic, inherited, coOwned));
+                result.add(new ExtractedRow(new Draft(src, raw, draft), r + 1, uniqueWarnings, isPublic, inherited, coOwned));
             }
         }
         return result;
@@ -1333,6 +1441,187 @@ class OfficeReader implements DocumentExtractor {
 
     private String cleanHeaderKey(String text) {
         return collapseSpaces(Normalizer.normalize(text == null ? "" : text, Normalizer.Form.NFC)).toLowerCase(Locale.ROOT);
+    }
+
+    private boolean hasUnreadableText(String text) {
+        if (text == null || text.isBlank()) return false;
+        String trimmed = text.strip();
+        if (EXCEL_ERROR_TEXT.matcher(trimmed).matches()) return true;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char ch = trimmed.charAt(i);
+            if (ch == '\uFFFD') return true;
+            if (Character.isISOControl(ch) && ch != '\n' && ch != '\r' && ch != '\t') return true;
+        }
+        return false;
+    }
+
+    private List<ExtractedRow> enrichWithGemini(
+            List<ExtractedRow> extracted,
+            String tableName,
+            ParsedHeader header,
+            boolean previewMode) {
+        boolean isWordParagraphs = "GENERIC_TABLE".equals(header.profile())
+            && header.labels().size() == 1
+            && "text".equalsIgnoreCase(header.labels().getFirst());
+        boolean isWordTable = tableName != null && (tableName.startsWith("Bảng ") || "Văn bản Word".equals(tableName));
+
+        List<GeminiFieldParser.SourceRowInput> aiInputs = new ArrayList<>();
+        int scanLimit = previewMode ? Math.min(10, extracted.size()) : extracted.size();
+
+        for (int i = 0; i < scanLimit; i++) {
+            ExtractedRow er = extracted.get(i);
+            Map<String, String> draft = er.draft().values();
+            Map<String, String> raw = er.draft().raw();
+
+            if (isWordParagraphs) {
+                String text = raw.getOrDefault("column1", "");
+                if (!text.isBlank()) {
+                    aiInputs.add(new GeminiFieldParser.SourceRowInput(
+                        i,
+                        "WORD_PARAGRAPH",
+                        Map.of("text", text),
+                        Normalizer.normalize(text, Normalizer.Form.NFC),
+                        Map.of()
+                    ));
+                }
+                continue;
+            }
+
+            if (!gemini.isConfigured()) continue;
+
+            boolean hasMissingCore = isBlank(draft.get("fullName"))
+                || isBlank(draft.get("parcelNo"))
+                || isBlank(draft.get("mapSheet"))
+                || isBlank(draft.get("areaM2"));
+            boolean hasUnmappedContent = false;
+            for (int c = 0; c < header.labels().size(); c++) {
+                String mapped = c < header.mappedFields().size() ? header.mappedFields().get(c) : null;
+                if (mapped == null && !isBlank(raw.get("column" + (c + 1)))) {
+                    hasUnmappedContent = true;
+                    break;
+                }
+            }
+            boolean hasStrictWarning = er.warnings().stream().anyMatch(w ->
+                "NOT_FOUND".equals(w) || "INVALID_FORMAT".equals(w) || "POSSIBLE_ROW_SHIFT".equals(w));
+
+            if (hasMissingCore || hasUnmappedContent || hasStrictWarning) {
+                Map<String, String> cells = new LinkedHashMap<>();
+                StringBuilder fullText = new StringBuilder();
+                for (int c = 1; ; c++) {
+                    String key = "column" + c;
+                    if (!raw.containsKey(key)) break;
+                    String val = raw.getOrDefault(key, "");
+                    String hdr = raw.getOrDefault(key + "Header", "");
+                    String label = hdr.isBlank() ? key : hdr;
+                    if (!val.isBlank()) {
+                        cells.put(label, val);
+                        if (!fullText.isEmpty()) fullText.append(" | ");
+                        fullText.append(val);
+                    }
+                }
+                Map<String, String> alreadyMapped = new LinkedHashMap<>();
+                for (String k : GeminiFieldParser.ALLOWED_FIELDS) {
+                    String v = draft.get(k);
+                    if (!isBlank(v)) alreadyMapped.put(k, v);
+                }
+                aiInputs.add(new GeminiFieldParser.SourceRowInput(
+                    i,
+                    isWordTable ? "WORD_TABLE_ROW" : "EXCEL_ROW",
+                    cells,
+                    Normalizer.normalize(fullText.toString(), Normalizer.Form.NFC),
+                    alreadyMapped
+                ));
+            }
+        }
+
+        if (aiInputs.isEmpty()) return extracted;
+
+        Map<Integer, GeminiFieldParser.ParsedRowResult> parsedByIdx = gemini.extractAndVerifyRows(aiInputs);
+        List<ExtractedRow> out = new ArrayList<>(extracted.size());
+
+        for (int i = 0; i < extracted.size(); i++) {
+            ExtractedRow er = extracted.get(i);
+            GeminiFieldParser.ParsedRowResult ai = parsedByIdx.get(i);
+            if (ai == null) {
+                out.add(er);
+                continue;
+            }
+            if (isWordParagraphs && !ai.isDataRow() && ai.warnings().isEmpty()) {
+                continue;
+            }
+
+            Map<String, String> nextValues = new LinkedHashMap<>(er.draft().values());
+            Map<String, String> nextSource = new LinkedHashMap<>(er.draft().source());
+            String fallbackLoc = nextSource.getOrDefault("column1", nextSource.values().stream().findFirst().orElse("row"));
+
+            for (var entry : ai.verbatimValues().entrySet()) {
+                String k = entry.getKey();
+                String v = entry.getValue();
+                if (!isBlank(v) && isBlank(nextValues.get(k))) {
+                    nextValues.put(k, v);
+                    nextSource.putIfAbsent(k, fallbackLoc);
+                }
+            }
+
+            LinkedHashSet<String> mergedWarnings = new LinkedHashSet<>(er.warnings());
+            mergedWarnings.remove("NOT_FOUND");
+            mergedWarnings.addAll(ai.warnings());
+
+            LinkedHashSet<String> mergedDetails = new LinkedHashSet<>();
+            String prevDetails = nextValues.get("_issueDetails");
+            if (!isBlank(prevDetails)) {
+                for (String part : prevDetails.split("\\s*\\|\\s*")) {
+                    if (part.isBlank()) continue;
+                    boolean resolvedNotFound = false;
+                    for (var fl : GeminiFieldParser.FIELD_LABELS.entrySet()) {
+                        if (part.equals("Không tìm thấy " + fl.getValue()) && !isBlank(nextValues.get(fl.getKey()))) {
+                            resolvedNotFound = true;
+                            break;
+                        }
+                    }
+                    if (!resolvedNotFound) mergedDetails.add(part);
+                }
+            }
+            mergedDetails.addAll(ai.issueDetails());
+
+            if (!isWordParagraphs) {
+                for (String core : GeminiFieldParser.CORE_DATA_FIELDS) {
+                    if (isBlank(nextValues.get(core)) && header.fieldToCol().containsKey(core)) {
+                        if ("fullName".equals(core) && er.publicLand()) continue;
+                        mergedWarnings.add("NOT_FOUND");
+                        mergedDetails.add("Không tìm thấy " + GeminiFieldParser.FIELD_LABELS.getOrDefault(core, core));
+                    }
+                }
+            }
+
+            if (mergedWarnings.isEmpty()) {
+                nextValues.remove("_warnings");
+            } else {
+                nextValues.put("_warnings", String.join(",", mergedWarnings));
+            }
+            if (mergedDetails.isEmpty()) {
+                nextValues.remove("_issueDetails");
+            } else {
+                nextValues.put("_issueDetails", String.join(" | ", mergedDetails));
+            }
+            if (gemini.isConfigured()) {
+                nextValues.put("_aiParsed", "true");
+            }
+
+            out.add(new ExtractedRow(
+                new Draft(nextSource, er.draft().raw(), nextValues),
+                er.rowNumber(),
+                new ArrayList<>(mergedWarnings),
+                er.publicLand(),
+                er.inherited(),
+                er.coOwned()
+            ));
+        }
+        return out;
+    }
+
+    private boolean isBlank(String val) {
+        return val == null || val.isBlank();
     }
 
     private String profileLabel(String profile) {

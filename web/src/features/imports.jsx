@@ -44,6 +44,11 @@ const issueMessages = {
   ROW_ALREADY_CONFIRMED: 'Dòng này đã được xác nhận.',
   INVALID_AREA: 'Diện tích chưa hợp lệ.',
   MISSING_SOURCE: 'Dòng này thiếu vị trí nguồn.',
+  NOT_FOUND: 'Không tìm thấy đủ dữ liệu trong tài liệu gốc.',
+  INVALID_FORMAT: 'Dữ liệu sai định dạng (không tự ý định dạng lại).',
+  UNREADABLE: 'Không đọc được hoặc không nhận dạng được dữ liệu.',
+  CHAR_MISMATCH: 'Sai lệch ít nhất 1 ký tự so với bản gốc.',
+  AI_UNAVAILABLE: 'Chưa gọi được Gemini API để bóc tách dữ liệu.',
 };
 const warningBadges = {
   PUBLIC_LAND: ['Đất công / UBND xã', 'info'],
@@ -52,7 +57,13 @@ const warningBadges = {
   NEGATIVE_AREA: ['Diện tích âm', 'danger'],
   AREA_EXCEEDS_TOTAL: ['DT thu hồi > Tổng DT', 'warning'],
   POSSIBLE_ROW_SHIFT: ['Nghi lệch dòng gốc', 'danger'],
+  NOT_FOUND: ['Không tìm thấy dữ liệu', 'danger'],
+  INVALID_FORMAT: ['Sai định dạng', 'danger'],
+  UNREADABLE: ['Không đọc được', 'danger'],
+  CHAR_MISMATCH: ['Sai lệch ký tự (≥1 chữ)', 'danger'],
+  AI_UNAVAILABLE: ['Chưa gọi được Gemini AI', 'warning'],
 };
+const STRICT_ERROR_CODES = new Set(['NOT_FOUND', 'INVALID_FORMAT', 'UNREADABLE', 'CHAR_MISMATCH', 'AI_UNAVAILABLE']);
 const PRESET_PREFIX = 'ptqd:import-preset:';
 const pending = status => ['QUEUED', 'PROCESSING', 'CONFIRMING'].includes(status);
 const issueLabel = code => issueMessages[code] ?? (code?.startsWith('MISSING_') ? 'Thiếu ' + (fields[code.slice(8)] ?? 'trường bắt buộc') : code);
@@ -156,6 +167,33 @@ function rowMissingFields(row) {
   return missing;
 }
 
+function rowHasStrictErrors(row) {
+  if (row?.confirmed) return false;
+  if (rowMissingFields(row).length > 0) return true;
+  return rowWarnings(row).some(code => STRICT_ERROR_CODES.has(code));
+}
+
+function rowIssueSummary(row) {
+  const details = String(row?.draftData?._issueDetails ?? '').trim();
+  if (details) return details;
+  const missing = rowMissingFields(row);
+  if (missing.length) return 'Thiếu: ' + missing.join(', ');
+  return '';
+}
+
+function rawSourcePairs(rawData) {
+  if (!rawData || typeof rawData !== 'object') return [];
+  const pairs = [];
+  for (let c = 1; ; c++) {
+    const key = 'column' + c;
+    if (!(key in rawData)) break;
+    const val = String(rawData[key] ?? '').trim();
+    const hdr = String(rawData[key + 'Header'] ?? '').trim();
+    if (val) pairs.push([hdr || `Cột ${c}`, val]);
+  }
+  return pairs;
+}
+
 async function fetchAllBatchRows(batchPath) {
   const all = [];
   for (let page = 0; ; page++) {
@@ -252,9 +290,14 @@ function RowDialog({ row, editable, stale, project, user, save, onClose }) {
     try {
       const parcel = parseParcelAndSheet(values.parcelAndSheet, row.draftData);
       const areaM2 = normalizeAreaInput(values.areaM2);
+      const hasValidArea = !areaM2 || (!Number.isNaN(Number(areaM2)) && Number(areaM2) >= 0);
+      const missingCore = !values.fullName.trim() || !parcel.parcelNo || !parcel.mapSheet || !areaM2;
       const filteredWarnings = rowWarnings(row).filter(w => {
         if (w === 'NEGATIVE_AREA' && areaM2 && Number(areaM2) >= 0) return false;
         if (w === 'POSSIBLE_ROW_SHIFT' && parcel.parcelNo && values.fullName.trim()) return false;
+        if (w === 'INVALID_FORMAT' && hasValidArea) return false;
+        if (w === 'NOT_FOUND' && !missingCore) return false;
+        if (w === 'CHAR_MISMATCH' || w === 'UNREADABLE' || w === 'AI_UNAVAILABLE') return false;
         return true;
       });
       await save({
@@ -271,6 +314,7 @@ function RowDialog({ row, editable, stale, project, user, save, onClose }) {
         crops: values.crops.trim(),
         characteristics: values.characteristics.trim(),
         _warnings: filteredWarnings.join(','),
+        _issueDetails: '',
       });
     } catch (err) {
       setError(err.message);
@@ -279,9 +323,19 @@ function RowDialog({ row, editable, stale, project, user, save, onClose }) {
     }
   }
 
+  const sourcePairs = rawSourcePairs(row.rawData);
+  const issueDetails = row.draftData?._issueDetails;
+
   return <Dialog title={row.draftData?.fullName || 'Chi tiết người dân'} onClose={onClose}>
     {stale && <Feedback>Lô đã thay đổi. Đóng và mở lại dòng để xem phiên bản mới.</Feedback>}
     <WarningBadges codes={rowWarnings(row)} />
+    {issueDetails && <Feedback tone="error">{issueDetails}</Feedback>}
+    {sourcePairs.length > 0 && <div className="detail-block">
+      <strong>Dữ liệu gốc trong tài liệu</strong>
+      <div className="raw-source-list">
+        {sourcePairs.map(([label, val], idx) => <div key={idx}><small><strong>{label}:</strong> {val}</small></div>)}
+      </div>
+    </div>}
     {(row.draftData?.totalAreaM2 || row.draftData?.remainingAreaM2) && <div className="detail-block">
       <small>
         {row.draftData?.totalAreaM2 && `Tổng diện tích thửa: ${row.draftData.totalAreaM2} m²`}
@@ -423,7 +477,7 @@ function Batch({ id, onChanged, project, user }) {
     }
   }
 
-  const missingCount = allRows.filter(row => !row.confirmed && rowMissingFields(row).length > 0).length;
+  const missingCount = allRows.filter(row => rowHasStrictErrors(row)).length;
   const warningCount = allRows.filter(row => rowWarnings(row).length > 0).length;
   const publicCount = allRows.filter(row => row.draftData?._publicLand === 'true').length;
 
@@ -435,7 +489,7 @@ function Batch({ id, onChanged, project, user }) {
     return <Table label="Dữ liệu đã trích xuất"
       rowClassName={rowId => {
         const row = byId.get(rowId);
-        return row && !row.confirmed && rowMissingFields(row).length > 0 ? 'row-incomplete' : undefined;
+        return row && rowHasStrictErrors(row) ? 'row-incomplete' : undefined;
       }}
       head={[
         <label className="check-control"><input aria-label="Chọn tất cả" type="checkbox"
@@ -448,25 +502,29 @@ function Batch({ id, onChanged, project, user }) {
             setSelected(checked ? targetIds : []);
           }} /> Chọn</label>,
         'Họ và tên', 'Số thửa / Tờ bản đồ', 'Diện tích dự kiến thu hồi', 'Văn bản / Nguồn công khai', '',
-      ]} rows={items.map(row => [
-        row.rowId,
-        <label className="check-control"><input aria-label={'Chọn ' + (row.draftData?.fullName || row.rowId)} type="checkbox"
-          disabled={!editable || row.confirmed} checked={selected.includes(row.rowId)}
-          onChange={event => setSelected(values => event.target.checked ? [...values, row.rowId] : values.filter(value => value !== row.rowId))} /></label>,
-        <div className="row-title">
-          <strong>{row.draftData?.fullName || 'Chưa có họ tên'}</strong>
-          <small>{[autoIdentityKey(row), row.draftData?.locality || row.draftData?.address, row.draftData?.landUse].filter(Boolean).join(' · ')}</small>
-          <WarningBadges codes={rowWarnings(row)} />
-        </div>,
-        formatParcelAndSheet(row.draftData) || null,
-        row.draftData?.areaM2 ? row.draftData.areaM2 + ' m²' : null,
-        row.draftData?.characteristics || '',
-        <button type="button" className="text-button" onClick={() => setEdit({ row, revision: currentRevision })}>{editable && !row.confirmed ? 'Sửa' : 'Xem chi tiết'}</button>,
-      ])} />;
+      ]} rows={items.map(row => {
+        const issueSummary = rowIssueSummary(row);
+        return [
+          row.rowId,
+          <label className="check-control"><input aria-label={'Chọn ' + (row.draftData?.fullName || row.rowId)} type="checkbox"
+            disabled={!editable || row.confirmed} checked={selected.includes(row.rowId)}
+            onChange={event => setSelected(values => event.target.checked ? [...values, row.rowId] : values.filter(value => value !== row.rowId))} /></label>,
+          <div className="row-title">
+            <strong>{row.draftData?.fullName || 'Chưa có họ tên'}</strong>
+            <small>{[autoIdentityKey(row), row.draftData?.locality || row.draftData?.address, row.draftData?.landUse].filter(Boolean).join(' · ')}</small>
+            <WarningBadges codes={rowWarnings(row)} />
+            {issueSummary && <small className="row-issue-detail">{issueSummary}</small>}
+          </div>,
+          formatParcelAndSheet(row.draftData) || null,
+          row.draftData?.areaM2 ? (Number.isNaN(Number(row.draftData.areaM2)) ? row.draftData.areaM2 : row.draftData.areaM2 + ' m²') : null,
+          row.draftData?.characteristics || '',
+          <button type="button" className="text-button" onClick={() => setEdit({ row, revision: currentRevision })}>{editable && !row.confirmed ? 'Sửa' : 'Xem chi tiết'}</button>,
+        ];
+      })} />;
   }
 
   const filteredItems = rowFilter === 'MISSING'
-    ? allRows.filter(row => !row.confirmed && rowMissingFields(row).length > 0)
+    ? allRows.filter(row => rowHasStrictErrors(row))
     : rowFilter === 'WARNINGS'
       ? allRows.filter(row => rowWarnings(row).length > 0)
       : rowFilter === 'PUBLIC'
@@ -480,7 +538,7 @@ function Batch({ id, onChanged, project, user }) {
     {rowsVisible && allRows.length > 0 && (missingCount > 0 || warningCount > 0 || publicCount > 0) && (
       <Segments label="Lọc dòng trích xuất" active={rowFilter} onChange={setRowFilter} items={[
         ['ALL', `Tất cả (${allRows.length})`],
-        ...(missingCount > 0 ? [['MISSING', `Thiếu thông tin (${missingCount})`]] : []),
+        ...(missingCount > 0 ? [['MISSING', `Lỗi đọc / thiếu / sai định dạng (${missingCount})`]] : []),
         ...(warningCount > 0 ? [['WARNINGS', `Có cảnh báo (${warningCount})`]] : []),
         ...(publicCount > 0 ? [['PUBLIC', `Đất công (${publicCount})`]] : []),
       ]} />
@@ -704,15 +762,21 @@ function InspectWizard({ inspection, options, busy, presetNotice, onChangeOption
             </tr>
           </thead>
           <tbody>
-            {currentSheet.previewRows.map(pr => <tr key={pr.rowNumber}>
-              <td>{pr.rowNumber}</td>
-              <td>{pr.values?.fullName || '—'}</td>
-              <td>{formatParcelAndSheet(pr.values) || '—'}</td>
-              <td>{pr.values?.areaM2 || '—'}</td>
-              <td>{pr.values?.landUse || '—'}</td>
-              <td>{pr.values?.address || pr.values?.locality || '—'}</td>
-              <td><WarningBadges codes={pr.warnings} /></td>
-            </tr>)}
+            {currentSheet.previewRows.map(pr => {
+              const hasStrict = (pr.warnings ?? []).some(w => STRICT_ERROR_CODES.has(w));
+              return <tr key={pr.rowNumber} className={hasStrict ? 'row-incomplete' : undefined}>
+                <td>{pr.rowNumber}</td>
+                <td>{pr.values?.fullName || '—'}</td>
+                <td>{formatParcelAndSheet(pr.values) || '—'}</td>
+                <td>{pr.values?.areaM2 || '—'}</td>
+                <td>{pr.values?.landUse || '—'}</td>
+                <td>{pr.values?.address || pr.values?.locality || '—'}</td>
+                <td>
+                  <WarningBadges codes={pr.warnings} />
+                  {pr.values?._issueDetails && <small className="row-issue-detail">{pr.values._issueDetails}</small>}
+                </td>
+              </tr>;
+            })}
           </tbody>
         </table>
       </div>}

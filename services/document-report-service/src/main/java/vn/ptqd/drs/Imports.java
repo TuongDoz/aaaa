@@ -1,6 +1,8 @@
 package vn.ptqd.drs;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.stereotype.Service;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.*;
@@ -182,10 +184,38 @@ class Imports {
     Map<String,Object> payload(Batch b,Collection<Row> rows){
         return Map.of("actorId",b.ownerId,"batchId",b.id,"revision",b.revision,"rows",rows.stream().map(r->Map.of("rowId",r.rowId,"draftData",r.draftData,"sourceLocator",r.sourceLocator)).toList());
     }
+    private static final Set<String> BLOCKING_WARNINGS = Set.of(
+        "CHAR_MISMATCH", "UNREADABLE", "INVALID_FORMAT", "NOT_FOUND", "AI_UNAVAILABLE"
+    );
+    private List<Map<String,Object>> strictExtractionIssues(Collection<Row> targetRows){
+        List<Map<String,Object>> out=new ArrayList<>();
+        for(Row r:targetRows){
+            String warnings=r.draftData().path("_warnings").asText("");
+            if(warnings.isBlank()) continue;
+            String name=r.draftData().path("fullName").asText("");
+            if(name.isBlank()) name="Dòng chưa có họ tên";
+            for(String code:warnings.split(",")){
+                String trimmed=code.strip();
+                if(BLOCKING_WARNINGS.contains(trimmed)){
+                    out.add(Map.of("rowId",r.rowId(),"code",trimmed,"name",name));
+                }
+            }
+        }
+        return out;
+    }
     @Transactional
     public JsonNode validate(String bearer,UUID id,long revision){
         var b=owned(bearer,id,true);revision(b,revision);
-        return remote.imports(b.projectId,"validate",payload(b,rows(id,0,5000).stream().filter(r->!r.confirmed()).toList()),null,bearer);
+        List<Row> unconfirmed=rows(id,0,5000).stream().filter(r->!r.confirmed()).toList();
+        JsonNode result=remote.imports(b.projectId,"validate",payload(b,unconfirmed),null,bearer);
+        var strictIssues=strictExtractionIssues(unconfirmed);
+        if(!strictIssues.isEmpty() && result instanceof ObjectNode obj){
+            ArrayNode arr=obj.path("issues").isArray()?(ArrayNode)obj.get("issues"):obj.putArray("issues");
+            for(var issue:strictIssues){
+                arr.add(jobs.decode(jobs.encode(issue)));
+            }
+        }
+        return result;
     }
     @Transactional
     public Map<String,Object> confirm(String bearer,UUID id,long revision,List<UUID> selected,String key){
@@ -203,6 +233,8 @@ class Imports {
         var rows=rows(id,0,5000).stream().filter(r->!r.confirmed() && ids.contains(r.rowId())).toList();
         if(ids.size()!=selected.size() || !rows.stream().map(Row::rowId).collect(java.util.stream.Collectors.toSet()).containsAll(ids))
             throw error(422,"Dòng không thuộc lô hoặc bị trùng");
+        if(!strictExtractionIssues(rows).isEmpty())
+            throw error(422,"Cần kiểm tra các dòng bị đánh dấu lỗi định dạng, thiếu hoặc sai lệch ký tự trước khi xác nhận");
         
         JsonNode result=remote.imports(b.projectId,"validate",payload(b,rows),null,bearer);
         if(!result.path("issues").isArray() || !result.path("issues").isEmpty())throw error(422,"Cần giải quyết lỗi trước xác nhận");
